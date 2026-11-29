@@ -1,29 +1,23 @@
 # Sample repair walkthrough
 
-This credential-free walkthrough uses a synthetic report. The pricing result can be reproduced with the bundled catalog. The example brief and repair guidance illustrate the product flow.
+Use a Google account and the [local text Demo](../README.md#run-locally) or a configured staging site. This example uses a synthetic repair. Live model wording and follow-up questions can vary.
 
-## 1. Report the issue
+## 1. Create a home and report the issue
 
-> My bedroom door rubs against the floor and will not close properly.
+Choose HDB when creating a home. Enter a repair description like this one.
 
-Example property type is HDB. The homeowner can add photos in a configured app.
+> A single standard swing door in my bedroom rubs against the floor. Please align it using the existing hinges so it opens and closes normally.
 
-## 2. Review the extracted brief
+With cloud uploads enabled, add up to two supported photos using the picker or paste. Remove a photo before submitting if it includes private information you do not want to share. The local text Demo runs without photos.
 
-| Field | Example |
-| --- | --- |
-| Location | Bedroom |
-| Affected item | Door |
-| Observed problem | Door rubbing floor and will not close properly |
-| Condition | Unknown |
-| Goal | Restore normal opening and closing |
+## 2. Review the brief
 
-If the location is missing, the app can ask where in the home the issue occurs. The homeowner can correct the door type or other details before continuing.
+Answer any follow-up, then check the location, affected item, observed issue and repair goal. Open Edit and change a detail. Cancel returns to the saved content. Reopen Edit, save a correction you want to keep, and select Continue to confirm that version and start final analysis.
 
-## 3. Assess the repair and look up a price
+## 3. Open, revisit and print the report
 
-The assessment may suggest checking alignment and the hinges. The bundled catalog matches the phrase “door rubbing floor” to `DOOR_ALIGNMENT`, with an indicative range of **S$50–120**. The price range comes from the catalog. The result also supports a contractor-format print view.
+The report includes the assessment, any catalog match and its source, and the approved photos. Open the contractor format from the report and choose Print. Save to PDF from the browser if you want a shareable copy. Open the same report from history to verify it still shows its original home.
 
-If the description only says “something is wrong with the door,” the matcher has an item but lacks a corresponding symptom and returns **price unavailable**. If the report contains both a rubbing door and signs of hinge sagging, the matcher can also abstain when the candidate scores are close.
+The Demo includes an illustrative alignment range for a matching bedroom-door case. Live estimates are limited to catalog scopes with published evidence. “Something is wrong with my door” lacks enough detail for an estimate. “An outlet beside the door is sparking and smoking” should surface urgent electrical guidance. [Matching cases and limits](evaluation.md)
 
-Run `npm test` for the matching and abstention checks or `npm run evaluate:pricing` to compare this case with the other examples.
+Delete the synthetic report from history when finished. In a cloud deployment, its stored evidence is removed through the cleanup job.

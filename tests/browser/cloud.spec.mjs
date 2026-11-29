@@ -1,0 +1,115 @@
+import { expect, test } from "@playwright/test";
+import { randomUUID } from "node:crypto";
+import sharp from "sharp";
+import { addHome, signInLocally, submitRepair } from "./session-fixtures.mjs";
+
+test("signed upload and cloud deep links are available only to their account", async ({ browser, context, page, baseURL }) => {
+  const firstAccount = `cloud-a-${randomUUID()}`;
+  await signInLocally(context, baseURL, firstAccount);
+  await addHome(page, "HDB", "Cloud browser fixture");
+  const buffer = await sharp({ create: { width: 320, height: 240, channels: 3, background: "#525672" } }).jpeg().toBuffer();
+  await page.locator('input[type="file"]').setInputFiles([1, 2].map((number) => ({
+    name: `fixture-${number}.jpg`, mimeType: "image/jpeg", buffer,
+  })));
+  const signedUpload = page.waitForResponse((response) => new URL(response.url()).pathname.includes("/object/upload/sign/"));
+  const extraction = await submitRepair(page, "My door rubs against the floor and will not close properly.");
+  expect((await signedUpload).ok()).toBe(true);
+  const scopeA = (await extraction.allHeaders())["x-reno-cache-scope"];
+  await expect(page).toHaveURL(/\/clarify(?:\?|$)/);
+  const clarificationUrl = page.url();
+
+  const newDevice = await browser.newContext();
+  try {
+    await signInLocally(newDevice, baseURL, firstAccount);
+    const review = await newDevice.newPage();
+    await review.goto(clarificationUrl);
+    await review.getByRole("textbox", { name: "Your answer" }).fill("Bedroom");
+    await review.getByRole("button", { name: "Update brief" }).click();
+    await expect(review).toHaveURL(/\/review(?:\?|$)/);
+    const reviewUrl = review.url();
+    await review.evaluate(() => localStorage.clear());
+    await review.goto(reviewUrl);
+    await expect(review.getByRole("button", { name: "Edit", exact: true })).toBeVisible();
+    await review.getByRole("button", { name: "Continue", exact: true }).click();
+    await expect(review).toHaveURL(/\/result(?:\?|$)/);
+    await expect(review.getByRole("heading", { name: "Door", exact: true })).toBeVisible();
+    const resultUrl = review.url();
+    const requestId = new URL(resultUrl).pathname.split("/")[2];
+    const contractorUrl = `${baseURL}/requests/${requestId}/contractor`;
+
+    await review.evaluate(() => localStorage.clear());
+    await review.goto(contractorUrl);
+    await expect(review.getByText("Demo assessment", { exact: true })).toBeVisible();
+    await expect(review.getByRole("button", { name: "Open repair photo 1" })).toBeVisible();
+    await expect(review.getByRole("button", { name: "Open repair photo 2" })).toBeVisible();
+    await expect.poll(() => review.getByAltText("Repair photo 1", { exact: true }).evaluate((image) => image.naturalWidth)).toBeGreaterThan(0);
+    await review.evaluate(() => localStorage.clear());
+    await review.goto(resultUrl);
+    await expect(review.getByRole("heading", { name: "Door", exact: true })).toBeVisible();
+
+    const firstSnapshot = await page.request.get(`${baseURL}/api/data`, { headers: { "x-reno-cache-scope": scopeA } });
+    expect(firstSnapshot.ok()).toBe(true);
+    const accountData = await firstSnapshot.json();
+    const record = accountData.requests.find(({ id }) => id === requestId);
+    const home = accountData.properties.find(({ id }) => id === record.property_id);
+    expect(record.evidence.photos).toHaveLength(2);
+    expect(record.evidence.photos[0].storage_path).toBeTruthy();
+    expect(record.evidence.photos[0].storage_url).toBeFalsy();
+
+    const secondAccount = await browser.newContext();
+    try {
+      await signInLocally(secondAccount, baseURL, `cloud-b-${randomUUID()}`);
+      const second = await secondAccount.newPage();
+      const snapshot = second.waitForResponse((response) => new URL(response.url()).pathname === "/api/data");
+      await second.goto(contractorUrl);
+      const response = await snapshot;
+      expect((await response.json()).requests).toEqual([]);
+      const scopeB = (await response.request().allHeaders())["x-reno-cache-scope"];
+      expect(scopeB).toBeTruthy();
+      await expect(second.getByText("Project not found.", { exact: true })).toBeVisible();
+
+      const headers = { "x-reno-cache-scope": scopeB };
+      const attempt = await second.request.patch(`${baseURL}/api/uploads`, {
+        headers,
+        data: { requestId, path: record.evidence.photos[0].storage_path },
+      });
+      expect([403, 404, 409]).toContain(attempt.status());
+      expect(await attempt.json()).not.toHaveProperty("url");
+
+      const upload = await second.request.post(`${baseURL}/api/uploads`, {
+        headers,
+        data: { requestId, size: buffer.length, contentType: "image/jpeg" },
+      });
+      expect([403, 404, 409]).toContain(upload.status());
+      expect(await upload.json()).not.toHaveProperty("token");
+
+      const analysis = await second.request.post(`${baseURL}/api/problem-brief`, {
+        headers,
+        data: { request_id: requestId, revision: record.revision },
+      });
+      expect([403, 404, 409]).toContain(analysis.status());
+
+      const homeChange = await second.request.delete(`${baseURL}/api/data`, {
+        headers,
+        data: { kind: "property", id: home.id, baseRevision: home.revision, mutationId: randomUUID() },
+      });
+      expect([403, 404, 409]).toContain(homeChange.status());
+
+      for (const method of ["POST", "DELETE"]) {
+        const change = await second.request.fetch(`${baseURL}/api/data`, {
+          method,
+          headers,
+          data: { kind: "request", id: requestId, baseRevision: record.revision, mutationId: randomUUID(), data: record },
+        });
+        expect([403, 404, 409], method).toContain(change.status());
+      }
+    } finally {
+      await secondAccount.close();
+    }
+
+    const finalSnapshot = await page.request.get(`${baseURL}/api/data`, { headers: { "x-reno-cache-scope": scopeA } });
+    expect((await finalSnapshot.json()).requests.find(({ id }) => id === requestId)?.revision).toBe(record.revision);
+  } finally {
+    await newDevice.close();
+  }
+});

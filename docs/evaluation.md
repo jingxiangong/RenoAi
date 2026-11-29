@@ -1,15 +1,29 @@
 # Pricing evaluation
 
-Run `npm run evaluate:pricing` on Node.js 24. It evaluates the production matcher with the bundled JSON catalog and eight hand-labeled synthetic cases. The script prints each expected and actual job code. It treats a null job as an abstention and reports known mismatches without failing the command. Behavior protected by regression tests is checked separately with `npm test`.
+Run `npm run evaluate:pricing` on Node.js 24. It exercises the production matching rules against 34 hand-labeled briefs and repair recommendations. A mismatch exits with code 1. CI also runs the test assertions and validates the active catalog against the latest published migration.
 
-| Measure | Result on the example set |
+| Measure | Result on the synthetic cases |
 | --- | ---: |
-| Cases receiving a price | 3 / 8 |
-| Correct job among priced cases | 2 / 3 |
-| Cases priced despite an unavailable label | 1 / 6 |
+| Cases receiving a price | 10 / 34 |
+| Correct jobs among priced cases | 10 / 10 |
+| Cases priced despite an unavailable label | 0 / 24 |
 
-The false price is for “door is not sticking.” Token overlap can match the negated symptom to a positive keyword. The example uses an English affected-item label and a Chinese symptom to exercise one limitation of the current ASCII normalization. The result describes this example set only. The cases are hand-built and the evaluation does not check market price accuracy, real-world coverage, multilingual performance, or Qwen output quality.
+The cases cover positive and negated door symptoms, competing jobs, concealed plumbing, structural cracks, specific light fixtures, conflicting repair and replacement goals, unclear and multiple quantities, safety concerns, and mismatched recommendations. The English phrase rules abstain when they cannot establish a single in-scope job. The cases test matching behavior. A site inspection determines actual work and cost.
 
-## Catalog provenance
+## Beta catalog
 
-The repository versions 51 price rows and a review queue of 49 entries. The queue documents examples of inconsistent scope, missing upper bounds, and mixed labor-only and all-in prices. Raw research sources are outside this repository. Before claiming market coverage or benchmark quality, attach permission-cleared sources and document collection dates, unit of work, inclusion rules, and reviewer decisions.
+`data/pricing/beta-price-catalog.json` is the versioned source for the app. Version `sg-beta-2026-11-29.1` has nine scoped Demo jobs whose illustrative ranges come from the older bundle. Live pricing is available for one narrow scope.
+
+| Work | Published range | Included | Excluded |
+| --- | --- | --- | --- |
+| Existing standard hinged HDB bedroom door alignment | S$60–120 per door | Adjust one ordinary door using the existing hinges | Parts, door or hinge replacement, planing, frame repair, fire-rated and non-swing doors, multiple units |
+
+HomeySG lists S$60–120 for simple alignment, hinge tightening or handle refits, with parts such as hinges charged separately. RK E&C lists S$60–120 per door for HDB hinge or alignment work. These are provider-published guides checked on 2026-11-29. The app uses their shared range for the narrower alignment scope above. It requires an explicit adjustment goal and a matching repair recommendation. [HomeySG door pricing](https://www.homeysg.com/services/door-repair-singapore/) · [RK E&C HDB door pricing](https://rkec.sg/guides/hdb-door-repair-replacement-cost/)
+
+The archived 51-row bundle and 49-row review queue preserve prior research decisions. The archived ranges lack raw source records and have passed structural validation only. The app serves the checked-in active version directly. The read-only Supabase `reno_price_catalog` view publishes only rates backed by sources at that version. A saved result remains a snapshot and includes its source status and catalog version where available.
+
+## Publish a catalog revision
+
+1. Update the active JSON and bump its version. Record each live price's provider URLs, check date, scope, exclusions and unit. Remove withdrawn live rates or jobs from the new version.
+2. Run `npm run generate:price-migration -- <next-migration-id>_publish_price_catalog.sql`. The command creates a new file and refuses to overwrite a migration. The view replacement publishes the full current set of verified rows.
+3. Run `node scripts/validate-pricing.mjs`, `npm run evaluate:pricing` and `npm test`. Apply the migration and deploy the app revision together. Retire previous deployments to end traffic to their older catalog bundles.

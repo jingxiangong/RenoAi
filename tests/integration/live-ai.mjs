@@ -1,0 +1,280 @@
+import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
+import { createServer } from "node:http";
+import { setTimeout as delay } from "node:timers/promises";
+import { test } from "node:test";
+import { createClient } from "@supabase/supabase-js";
+import { encode } from "next-auth/jwt";
+import sharp from "sharp";
+
+const supabaseURL = process.env.NEXT_PUBLIC_SUPABASE_URL;
+const serviceKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
+const publishableKey = process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY;
+if (!supabaseURL || new URL(supabaseURL).hostname !== "127.0.0.1" || !serviceKey || !publishableKey) {
+  throw new Error("Run this test only against an isolated Supabase on 127.0.0.1.");
+}
+
+const secret = randomBytes(32).toString("hex");
+const browserCookieName = "authjs.session-token";
+const nextBin = new URL("../../node_modules/next/dist/bin/next", import.meta.url).pathname;
+const description = "My bedroom door rubs against the floor and will not close properly.";
+const project = {
+  likely_issue: "Door alignment", urgency: "Low", recommended_work: "Adjust the existing bedroom door alignment.",
+  estimated_duration: "1 hour", site_visit_required: true, confidence: "Medium",
+};
+
+function problemEnvelope() {
+  return {
+    problem_brief: {
+      request_id: "pending", property_id: "pending", property: "HDB", location: "Bedroom",
+      affected_item: "Door", observed_problem: description, customer_goal: "Adjust the door alignment", dynamic_details: {},
+    },
+    is_complete: true,
+    missing_questions: [],
+  };
+}
+
+async function loopbackPort() {
+  const server = createServer();
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const port = server.address().port;
+  await new Promise((resolve) => server.close(resolve));
+  return port;
+}
+
+async function startApp(t, baseProviderURL, options = {}) {
+  const port = await loopbackPort();
+  const origin = `http://127.0.0.1:${port}`;
+  const processLog = [];
+  const child = spawn(process.execPath, [nextBin, "start", "--hostname", "127.0.0.1", "--port", String(port)], {
+    env: {
+      ...process.env,
+      AUTH_SECRET: secret, AUTH_URL: origin, NEXT_TELEMETRY_DISABLED: "1",
+      AI_DEMO_MODE: "false", AI_PAUSED: "false", QWEN_API_KEY: "isolated-qwen-stub", QWEN_BASE_URL: baseProviderURL,
+      QWEN_REPAIR_MODEL: "repair-fixture", QWEN_MODEL: "extraction-fixture",
+      QWEN_ACCOUNT_DAILY_LIMIT: "2", QWEN_SITE_DAILY_LIMIT: "1000", QWEN_BETA_CALL_LIMIT: "1000",
+      QWEN_ACCOUNT_CONCURRENT_LIMIT: "1", QWEN_ACCOUNT_PER_MINUTE_LIMIT: "3",
+      ...options,
+    },
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  child.stdout.on("data", (data) => processLog.push(String(data)));
+  child.stderr.on("data", (data) => processLog.push(String(data)));
+  t.after(() => { child.kill(); });
+  for (let attempt = 0; attempt < 100; attempt++) {
+    if (child.exitCode !== null) break;
+    if (await fetch(`${origin}/login`).then((response) => response.ok).catch(() => false)) return origin;
+    await delay(200);
+  }
+  throw new Error(`Next test server failed to start. ${processLog.join("").slice(-1800)}`);
+}
+
+function sha256(value) {
+  return createHash("sha256").update(value).digest("hex");
+}
+
+async function account() {
+  const googleSubject = `ai-fixture-${randomUUID()}`;
+  const cookie = await encode({
+    secret, salt: browserCookieName,
+    token: { sub: googleSubject, googleSubject, googleEmailVerified: true, email: `${googleSubject}@example.test` },
+  });
+  return {
+    cookie: `${browserCookieName}=${cookie}`,
+    scope: sha256(`renoai-browser-account:${sha256(`renoai-google-account:${googleSubject}`)}`),
+  };
+}
+
+async function api(origin, identity, path, data, method = "POST") {
+  const response = await fetch(`${origin}/api/${path}`, {
+    method,
+    headers: {
+      "content-type": "application/json",
+      ...(identity ? { cookie: identity.cookie, "x-reno-cache-scope": identity.scope } : {}),
+    },
+    body: data && JSON.stringify(data),
+  });
+  return { status: response.status, body: await response.json() };
+}
+
+async function save(origin, identity, kind, data, baseRevision = 0) {
+  const outcome = await api(origin, identity, "data", { kind, id: data.id, baseRevision, mutationId: randomUUID(), data });
+  assert.equal(outcome.status, 200, JSON.stringify(outcome.body));
+  return outcome.body.data;
+}
+
+async function createHome(origin, identity) {
+  const id = randomUUID();
+  await save(origin, identity, "property", {
+    id, user_id: "fixture", name: "Test home", home_type: "HDB", address: { postal_code: "", address_line: "Synthetic home" },
+    created_at: new Date().toISOString(),
+  });
+  return id;
+}
+
+function newRepair(home) {
+  return {
+    id: randomUUID(), property_id: home, description, created_at: new Date().toISOString(),
+    status: "analysing", analysis_stage: "extract", evidence: { photos: [], videos: [] },
+  };
+}
+
+async function transferPhoto({ bucket, path, token }, bytes) {
+  const client = createClient(supabaseURL, publishableKey, { auth: { persistSession: false, autoRefreshToken: false } });
+  const file = new File([bytes], "fixture.png", { type: "image/png" });
+  const upload = await client.storage.from(bucket).uploadToSignedUrl(path, token, file, {
+    contentType: file.type, cacheControl: "0",
+  });
+  assert.ifError(upload.error);
+}
+
+async function uploadPhotos(origin, identity, draft) {
+  const photos = [];
+  for (const background of ["#3a5d72", "#743e5e"]) {
+    const bytes = await sharp({ create: { width: 1600, height: 1000, channels: 3, background } }).png().toBuffer();
+    const reservation = await api(origin, identity, "uploads", { requestId: draft.id, contentType: "image/png", size: bytes.length });
+    assert.equal(reservation.status, 200, JSON.stringify(reservation.body));
+    const { path } = reservation.body;
+    await transferPhoto(reservation.body, bytes);
+    const finalization = await api(origin, identity, "uploads", { requestId: draft.id, path }, "PUT");
+    assert.equal(finalization.status, 200, JSON.stringify(finalization.body));
+    photos.push({ id: randomUUID(), type: "photo", storage_path: path });
+  }
+  return photos;
+}
+
+async function waitForCalls(calls, count) {
+  for (let attempt = 0; attempt < 200 && calls.length < count; attempt++) await delay(50);
+  assert.equal(calls.length, count);
+}
+
+test("Next and Supabase enforce live operation reuse and fail closed before calling the Qwen stub", { timeout: 60_000 }, async (t) => {
+  const calls = [];
+  const provider = createServer(async (request, response) => {
+    try {
+      const chunks = [];
+      for await (const chunk of request) chunks.push(chunk);
+      const payload = JSON.parse(Buffer.concat(chunks).toString());
+      const entry = { model: payload.model, input: payload.messages.at(-1).content, complete: null, disconnect: null };
+      const resume = new Promise((resolve) => {
+        entry.complete = () => resolve(true);
+        entry.disconnect = () => resolve(false);
+      });
+      calls.push(entry);
+      if (!await resume) {
+        response.destroy();
+        return;
+      }
+      const result = payload.model === "repair-fixture" ? project : problemEnvelope();
+      response.writeHead(200, { "content-type": "application/json" });
+      response.end(JSON.stringify({
+        choices: [{ message: { content: JSON.stringify(result) } }],
+        usage: { prompt_tokens: 12, completion_tokens: 8, total_tokens: 20 },
+      }));
+    } catch {
+      response.destroy();
+    }
+  });
+  await new Promise((resolve) => provider.listen(0, "127.0.0.1", resolve));
+  t.after(() => { provider.closeAllConnections(); provider.close(); });
+  const providerURL = `http://127.0.0.1:${provider.address().port}/v1`;
+  const app = await startApp(t, providerURL);
+  const first = await account();
+  const second = await account();
+  const home = await createHome(app, first);
+  const otherHome = await createHome(app, second);
+  const draft = await save(app, first, "request", { ...newRepair(home), status: "draft" });
+  assert.equal((await api(app, first, "problem-brief", { request_id: draft.id, revision: draft.revision })).status, 409);
+  const photos = await uploadPhotos(app, first, draft);
+  const initial = await save(app, first, "request", { ...draft, status: "analysing", evidence: { photos, videos: [] } }, draft.revision);
+  const other = await save(app, first, "request", newRepair(home));
+  const uncertain = await save(app, second, "request", newRepair(otherHome));
+  const operation = { request_id: initial.id, revision: initial.revision };
+  const otherOperation = { request_id: other.id, revision: other.revision };
+
+  assert.equal((await api(app, null, "problem-brief", operation)).status, 401);
+  assert.equal((await api(app, { ...second, scope: first.scope }, "problem-brief", operation)).status, 409);
+  assert.equal((await api(app, second, "problem-brief", operation)).status, 404);
+  assert.equal(calls.length, 0);
+
+  const extracting = api(app, first, "problem-brief", operation);
+  await waitForCalls(calls, 1);
+  const providerImages = calls[0].input.slice(1).map(({ image_url }) => image_url.url);
+  assert.equal(providerImages.length, 2);
+  for (const image of providerImages) {
+    const prefix = "data:image/jpeg;base64,";
+    assert.ok(image.startsWith(prefix));
+    const decoded = await sharp(Buffer.from(image.slice(prefix.length), "base64")).metadata();
+    assert.equal(decoded.width, 1280);
+    assert.equal(decoded.height, 800);
+  }
+  assert.equal((await api(app, first, "problem-brief", operation)).status, 202);
+  assert.equal((await api(app, first, "problem-brief", otherOperation)).status, 429);
+  assert.equal(calls.length, 1);
+  calls[0].complete();
+  const extraction = await extracting;
+  assert.equal(extraction.status, 200, JSON.stringify(extraction.body));
+  assert.equal(extraction.body.request.analysis_stage, "review");
+  assert.equal(extraction.body.request.property_id, home);
+  assert.deepEqual(extraction.body.request.evidence.photos.map(({ storage_path }) => storage_path), photos.map(({ storage_path }) => storage_path));
+  assert.equal((await api(app, first, "problem-brief", operation)).status, 200);
+  assert.equal(calls.length, 1);
+
+  const confirmation = await api(app, first, "confirm", { request_id: initial.id, revision: extraction.body.request.revision });
+  assert.equal(confirmation.status, 200, JSON.stringify(confirmation.body));
+  assert.equal(confirmation.body.request.confirmation.brief_version, 1);
+  const finalOperation = { request_id: initial.id, revision: confirmation.body.request.revision };
+  const analysing = api(app, first, "analyse", finalOperation);
+  await waitForCalls(calls, 2);
+  assert.equal(calls[1].model, "repair-fixture");
+  assert.equal(typeof calls[1].input, "string");
+  assert.equal(JSON.parse(calls[1].input).request_id, undefined);
+  const edit = confirmation.body.request;
+  edit.analysis.problem_brief.customer_goal = "Inspect only";
+  const edited = await save(app, first, "request", edit, edit.revision);
+  assert.equal(edited.analysis_stage, "review");
+  calls[1].complete();
+  const final = await analysing;
+  assert.equal(final.status, 409, JSON.stringify(final.body));
+  const snapshot = await api(app, first, "data", undefined, "GET");
+  assert.equal(snapshot.body.requests.find(({ id }) => id === initial.id).analysis.problem_brief.customer_goal, "Inspect only");
+  assert.equal(snapshot.body.requests.find(({ id }) => id === initial.id).project, undefined);
+  assert.equal((await api(app, first, "problem-brief", otherOperation)).status, 429);
+  assert.equal(calls.length, 2);
+
+  const uncertainOperation = { request_id: uncertain.id, revision: uncertain.revision };
+  const disappearing = api(app, second, "problem-brief", uncertainOperation);
+  await waitForCalls(calls, 3);
+  calls[2].disconnect();
+  const unknown = await disappearing;
+  assert.equal(unknown.status, 502, JSON.stringify(unknown.body));
+  assert.match(unknown.body.error, /outcome is unknown/);
+  const replay = await api(app, second, "problem-brief", uncertainOperation);
+  assert.equal(replay.status, 502, JSON.stringify(replay.body));
+  assert.match(replay.body.error, /outcome is unknown/);
+  assert.equal(calls.length, 3);
+
+  const fresh = await save(app, second, "request", newRepair(otherHome));
+  const pausedApp = await startApp(t, providerURL, { AI_PAUSED: "true" });
+  const paused = await api(pausedApp, second, "problem-brief", { request_id: fresh.id, revision: fresh.revision });
+  assert.equal(paused.status, 503, JSON.stringify(paused.body));
+  assert.match(paused.body.error, /paused/);
+  const disconnectedApp = await startApp(t, providerURL, { SUPABASE_SERVICE_ROLE_KEY: "" });
+  assert.equal((await api(disconnectedApp, second, "problem-brief", uncertainOperation)).status, 503);
+
+  const pendingUpload = await save(app, second, "request", { ...newRepair(otherHome), status: "draft" });
+  const fixture = await sharp({ create: { width: 320, height: 240, channels: 3, background: "#963f51" } }).png().toBuffer();
+  const uploadInput = { requestId: pendingUpload.id, contentType: "image/png", size: fixture.length };
+  const existingToken = await api(app, second, "uploads", uploadInput);
+  assert.equal(existingToken.status, 200);
+  const uploadsPausedApp = await startApp(t, providerURL, { RENO_UPLOADS_PAUSED: "true" });
+  const blockedUpload = await api(uploadsPausedApp, second, "uploads", uploadInput);
+  assert.equal(blockedUpload.status, 503);
+  assert.equal(blockedUpload.body.token, undefined);
+  await transferPhoto(existingToken.body, fixture);
+  assert.equal((await api(uploadsPausedApp, second, "uploads", {
+    requestId: pendingUpload.id, path: existingToken.body.path,
+  }, "PUT")).status, 200);
+  assert.equal(calls.length, 3);
+});

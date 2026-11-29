@@ -1,75 +1,45 @@
 # RenoAI
 
-**AI-assisted repair triage for Singapore homes.** RenoAI turns a description and optional photos into an editable repair brief. A separate pricing engine looks up an indicative SGD range and abstains when the evidence is insufficient or the match is ambiguous.
+**AI-assisted repair triage for Singapore homes.** Describe a repair, review the extracted brief, and generate a report for yourself or a contractor. A separate pricing engine supplies an indicative SGD estimate where the catalog and confirmed scope support one.
 
-[Walk through a sample repair](docs/walkthrough.md) · [Explore the architecture](docs/architecture.md) · [Reproduce the pricing evaluation](docs/evaluation.md)
+[Sample walkthrough](docs/walkthrough.md) · [Architecture](docs/architecture.md) · [Pricing evaluation](docs/evaluation.md) · [Beta deployment and acceptance](docs/BETA_RELEASE_CHECKLIST.md)
 
-## How it works
+## Repair workflow
 
-1. A homeowner describes a repair and can add photos or an issue category.
-2. Qwen extracts a structured brief and identifies missing details. The homeowner answers clarification questions and can revise the brief before continuing.
-3. The server runs repair assessment and rule-based pricing in parallel. The pricing engine requires both an affected-item match and a symptom match. Close competing jobs return an unavailable estimate.
-4. The result is saved as a shared data object for the homeowner and contractor-format views. Both support browser print-to-PDF.
-
-```text
-Description + photos
-        ↓
-Structured brief → Clarification → Homeowner review
-                                      ↓
-                  Repair assessment + Catalog match or abstention
-                                      ↓
-                           Project brief and print views
-```
+Sign in with Google, create a home, and describe the issue. A configured cloud deployment accepts up to two photos. RenoAI extracts a brief and asks follow-up questions when needed. Review or edit the brief before confirming. The assessment and independent price match appear in the saved report. Open it from history, switch to contractor format, or use the browser print dialog to save a PDF.
 
 ## Run locally
 
-Use Node.js 24 and run the following from the repository root. On first setup, copy `.env.example` to `.env.local`. If you already have a `.env.local`, keep it and add any missing settings. [.nvmrc](.nvmrc) · [.env.example](.env.example)
+Use Node.js 24 and copy [the environment template](.env.example) to `.env.local` before the first run. If you already have an environment file, add the missing settings. Keep credentials outside Git.
 
 ```bash
 npm ci
+npm run dev
 ```
 
-### Start with the text demo
+1. Generate `AUTH_SECRET` with `openssl rand -hex 32`.
+2. Create a Google OAuth **Web application** client and add `http://localhost:3000/api/auth/callback/google` as an authorized redirect URI. Set `AUTH_GOOGLE_ID` and `AUTH_GOOGLE_SECRET` in `.env.local`. Register the exact origin you use. [Google OAuth credentials](https://console.cloud.google.com/apis/credentials)
+3. Keep `AI_DEMO_MODE=true`, restart the dev server after changing settings, and sign in at `http://localhost:3000`.
 
-1. Run `node -p "require('node:crypto').randomBytes(32).toString('hex')"` and set the result as `AUTH_SECRET` in `.env.local`.
-2. Create a Google OAuth **Web application** client. Add `http://localhost:3000/api/auth/callback/google` as an authorized redirect URI and fill in `AUTH_GOOGLE_ID` and `AUTH_GOOGLE_SECRET`. Register the callback for the origin you open in the browser. If the Google app is in testing mode, add your account as a test user. [Google OAuth credentials](https://console.cloud.google.com/apis/credentials)
-3. Keep `AI_DEMO_MODE=true`, run `npm run dev`, and open `http://localhost:3000`. Sign in, add a home, and submit a text repair. [Sample walkthrough](docs/walkthrough.md)
+The local text Demo uses deterministic assessment and an illustrative catalog. It requires Google sign-in, keeps repairs in the signed-in browser cache, and makes zero Qwen calls. Supabase is optional for this mode. Set up Supabase to upload photos or open cloud records on other devices.
 
-The text demo uses deterministic analysis and the bundled pricing catalog with no Supabase or Qwen credentials. Keep `.env.local` out of Git. Restart the dev server after changing its values.
+## Enable the cloud Beta
 
-### Enable photos and cloud records
+Set `NEXT_PUBLIC_SUPABASE_URL` and the **server-only** `SUPABASE_SERVICE_ROLE_KEY` from the same project. Add its publishable key as `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY` to enable signed browser uploads. Apply the migrations and configure the retention job before opening the Beta. For an existing deployment, follow the account and media cutover procedure. [Migration order and staging checks](docs/BETA_RELEASE_CHECKLIST.md#migrate-the-staging-database)
 
-Set `NEXT_PUBLIC_SUPABASE_URL` and `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY` from the same Supabase project. Apply the storage migration for records and photo uploads. Apply the pricing migration if you want Supabase to serve the pricing catalog. [Storage migration](supabase/migrations/202608290001_renoai_storage.sql) · [Pricing migration](supabase/migrations/202608290002_price_knowledge.sql)
+For live analysis, set `AI_DEMO_MODE=false` and add `QWEN_API_KEY`. The default endpoint is the Singapore OpenAI-compatible Model Studio endpoint. Confirm availability of `QWEN_MODEL` and optional `QWEN_REPAIR_MODEL` for your account and region. The template documents the Beta limits and separate AI and upload pause switches. [Model Studio endpoints](https://www.alibabacloud.com/help/en/model-studio/base-url)
 
-Use the attachment picker or paste a screenshot into the repair description. Each repair accepts up to two removable photos.
+Live extraction sends the repair description and eligible attached photos to Qwen. Later calls send the relevant text from the repair and brief. Cloud repairs and photos are eligible for cleanup after seven days by default. Use the repair's delete action to remove a report and request removal of its cloud evidence. [Data lifecycle and provider handling](docs/architecture.md#data-lifecycle)
 
-### Enable live AI
+The default limits are 12 model calls per account per UTC day, 120 site-wide per UTC day, one concurrent operation and three new operations per account per minute, and 500 calls across the Beta. A full repair may use up to three calls. New uploads are limited to two photos per repair, 5 MiB per photo, 50 MiB per account and 1 GiB across the Beta. The storage provider's plan can impose lower limits. [Provider configuration and costs](docs/BETA_RELEASE_CHECKLIST.md#configure-cost-controls)
 
-1. Set `AI_DEMO_MODE=false` and provide `QWEN_API_KEY`. Match `QWEN_BASE_URL` to the OpenAI-compatible endpoint for the key's region. The template uses the Singapore endpoint, and the server appends `/chat/completions`. [Model Studio endpoints](https://www.alibabacloud.com/help/en/model-studio/base-url)
-2. Apply the quota migration in the Supabase project at `NEXT_PUBLIC_SUPABASE_URL`. Set its service-role key as `SUPABASE_SERVICE_ROLE_KEY` in the server environment. [Quota migration](supabase/migrations/202608290003_qwen_quota.sql)
-3. Use the default `qwen3-vl-flash` model or set `QWEN_MODEL` to a vision-capable model available to your key. Optionally set `QWEN_REPAIR_MODEL` for the final text assessment.
+## Pricing evidence
 
-Live extraction sends the description, property type and ID, and up to two compressed photos to Qwen. The server reserves each call in Supabase before sending it. The limit is three calls per repair, with up to two calls before final analysis and at most one clarification round. Reserved failed calls and retries count toward the limit.
+The live catalog contains a narrowly scoped single-door alignment estimate with published references. Estimates depend on the confirmed job scope and exclusions. The historical 51-row catalog and 49-row review queue are retained for traceability. Demo estimates are illustrative. A missing or ambiguous match appears as unavailable. [Pricing evaluation](docs/evaluation.md)
 
-Daily caps default to 12 calls per account and 120 for the site, resetting at midnight UTC. Configure them with `QWEN_ACCOUNT_DAILY_LIMIT` and `QWEN_SITE_DAILY_LIMIT`. Model output is capped at 1,200 tokens per call. Actual charges depend on the model and provider pricing.
+## Run checks
 
-| If you see | Check |
-| --- | --- |
-| Unable to prepare upload | Confirm both `NEXT_PUBLIC_SUPABASE_*` values and apply the storage migration in that project. |
-| Usage limits could not be checked | Confirm `SUPABASE_SERVICE_ROLE_KEY` belongs to the project at `NEXT_PUBLIC_SUPABASE_URL` and apply the quota migration. |
-| Qwen denied access (HTTP 401 or 403) | Check the API key, endpoint region, and access to the configured model in Model Studio. |
-
-## Pricing data and evidence
-
-- **51 bundled jobs** with indicative SGD ranges and **49 separate review entries** with rejection or follow-up reasons. The repository includes the bundled catalog and review notes. It has no raw research sources to independently trace the ranges.
-- **Versioned inputs.** JSON supplies the bundled matcher and generates the Supabase seed migration. The local validator checks record shape, unique job codes, currency, and price ranges.
-- **Reproducible checks.** Local example cases exercise matching, abstention, and known limitations. The evaluation includes a negated symptom that the current matcher incorrectly prices.
-
-[Evaluation and limitations](docs/evaluation.md) · [Bundled jobs](data/pricing/price-knowledge-base.json) · [Review queue](data/pricing/price-needs-review.json)
-
-## Run checks locally
-
-After installing dependencies, run these checks without OAuth, Supabase, or Qwen credentials.
+The application checks run without external credentials. Staging checks use a separate project and test accounts. [Acceptance matrix](docs/BETA_RELEASE_CHECKLIST.md#acceptance-matrix)
 
 ```bash
 npm run lint
@@ -79,11 +49,6 @@ npm run evaluate:pricing
 npm run build
 ```
 
-## Current limits
+The browser suite needs a Chromium installation and Poppler's `pdftotext` and `pdfimages`. Run it with `npm run test:browser`. Test sessions exercise the application without calling Google or Qwen.
 
-- Confirmation is a UI step.
-- Supabase can store supported video attachments. Model extraction uses photos.
-- The pricing matcher is primarily English. The matching score and the model's repair confidence measure different things.
-- Estimates are indicative. An on-site inspection can change the scope.
-
-Built with Next.js, React, TypeScript, Zod, Qwen, Auth.js, and Supabase.
+Built with Next.js, React, TypeScript, Zod, Auth.js, Supabase, and Qwen.
