@@ -1,6 +1,6 @@
 # Public Beta release checklist
 
-Use a separate Supabase project, Google OAuth client, and Qwen workspace or key for staging. Run the repository checks on the exact commit selected for release.
+Use a separate Supabase project, Google OAuth client, and Qwen workspace or key for staging. Set Preview environment values independently of production and protect the preview deployment. Run the repository checks on the exact commit selected for release. [Integrated audit](INTEGRATED_BETA_AUDIT.md) · [Cost and capacity scenarios](BETA_COST_MODEL.md)
 
 ## Configure the environment
 
@@ -9,15 +9,17 @@ Use [the environment template](../.env.example) for the full list and defaults. 
 | Settings | Purpose |
 | --- | --- |
 | `AUTH_SECRET`, `AUTH_GOOGLE_ID`, `AUTH_GOOGLE_SECRET` | Auth.js session and Google sign-in |
-| `RENO_LEGACY_OWNER_SECRET` | Original production `AUTH_SECRET` needed to associate legacy owner IDs on first sign-in |
+| `RENO_LEGACY_OWNER_SECRET` | Original deployment `AUTH_SECRET` needed for first-time automatic association of verified Gmail or Googlemail accounts |
 | `NEXT_PUBLIC_SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY` | Server-owned cloud data and quota access |
 | `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY` | Browser client for scoped direct uploads |
 | `AI_DEMO_MODE`, `AI_PAUSED` | Server-selected Demo or live mode and live-call pause |
 | `QWEN_API_KEY`, `QWEN_BASE_URL`, `QWEN_MODEL`, `QWEN_REPAIR_MODEL` | Live inference provider, endpoint and models |
 | `QWEN_ACCOUNT_DAILY_LIMIT`, `QWEN_SITE_DAILY_LIMIT` | Daily reservation limits of 12 and 120 by default, reset at midnight UTC |
 | `QWEN_ACCOUNT_CONCURRENT_LIMIT`, `QWEN_ACCOUNT_PER_MINUTE_LIMIT`, `QWEN_BETA_CALL_LIMIT` | Defaults of one, three and 500. The cumulative ledger survives repair expiry. |
+| `RENO_AI_STATUS_PER_MINUTE` | Separate rolling limit of 30 status requests or replays per account by default |
 | `RENO_UPLOADS_PAUSED`, `RENO_UPLOAD_MAX_BYTES` | Stop new upload authorizations and cap finalized photos at 5 MiB by default |
 | `RENO_ACCOUNT_STORAGE_BYTES`, `RENO_SITE_STORAGE_BYTES` | Default limits of 50 MiB and 1 GiB. Leave headroom for the selected plan and existing objects. |
+| `RENO_MEDIA_READ_LINKS_PER_MINUTE` | 60 newly signed browser links per account by default. Existing bearer links can still download until the provider rejects them. |
 | `RENO_MEDIA_READ_TTL_SECONDS`, `RENO_RETENTION_DAYS`, `RENO_CLEANUP_SECRET` | Up to 600-second authorized reads, seven-day default cloud retention and cleanup scheduler credential. On Vercel Cron, set its `CRON_SECRET` to the same value. |
 
 Register the exact HTTPS Google callback `https://<public-host>/api/auth/callback/google`. Set the Google OAuth audience and publishing status, verify branding as required, keep the identity scopes minimal, and test an external Google account outside the team. Provide the support contact and public privacy policy URL required by the consent setup. [OAuth app state](https://developers.google.com/identity/protocols/oauth2/production-readiness/overview) · [Google OAuth policies](https://developers.google.com/identity/protocols/oauth2/policies)
@@ -25,13 +27,13 @@ Register the exact HTTPS Google callback `https://<public-host>/api/auth/callbac
 ## Migrate the staging database
 
 1. Back up existing database records and inventory the `repair-evidence` bucket with restricted access. PostgreSQL backups and Storage files have separate restore procedures. Confirm both before a cutover. [Supabase backups](https://supabase.com/docs/guides/platform/backups)
-2. Configure `RENO_LEGACY_OWNER_SECRET` with the original `AUTH_SECRET` if migrating an existing instance. Keep the original value available for legacy users who have not returned to link their accounts. Validate one existing user, request, file and quota before and after the staging migration.
+2. Configure `RENO_LEGACY_OWNER_SECRET` with the original `AUTH_SECRET` when migrating. Verify legacy association for an existing Gmail account and its request, file and quota. Existing stable account mappings remain valid. A Workspace or external address can be reassigned. Before enabling sign-in for an unmapped account with such an address, establish its historical owner and quota keys and current Google subject from an independent ownership verification. Verify uniqueness and prepare and test a separately authorized mapping migration. Review any earlier legacy associations for managed addresses before using them in production. [Google token and email claims](https://developers.google.com/identity/gsi/web/guides/verify-google-id-token)
 3. Apply every unapplied migration in filename order. Retain the first three historical migrations and the original usage ledger.
 4. Deploy the matching application revision alongside the permission cutover. The prior application uses database privileges that the new migrations revoke. Pause incoming traffic during the cutover if the host cannot switch these together.
 5. Reconcile pre-existing objects against the repair inventory. A signed read URL is a bearer link and can outlive account logout or the switch to shorter links. Supabase supports invalidating individual links by removing or relocating the object, and project-wide invalidation by rotating the dedicated Storage URL signing key and revoking the previous key. Existing signed uploads can also be affected by signing key changes. Purge any affected CDN entries and verify behavior in staging before modifying production data or keys. Smart CDN is automatic on Pro and above and can serve cached bytes after the token expires. [URL signing keys](https://supabase.com/docs/guides/storage/security/signing-keys) · [Smart CDN](https://supabase.com/docs/guides/storage/cdn/smart-cdn)
 6. Verify the database and Storage boundaries against the migrated staging project. Use a staging database DSN for the SQL checks. The evidence and operations SQL tests use disposable fixtures and roll back their changes. Supply the staging URL and keys as `RENO_ACCEPTANCE_SUPABASE_URL`, `RENO_ACCEPTANCE_SUPABASE_PUBLISHABLE_KEY` and `RENO_ACCEPTANCE_SUPABASE_SERVICE_ROLE_KEY` for the API test. The API test creates and removes fixtures in one disposable Storage namespace.
 
-If the cutover fails, pause traffic and keep the new private grants in place. Restore a compatible release or fix the migration forward. The review-baseline application requires the revoked permissions and old quota writer. Restore the database and Storage together only after validating a separate restore, and preserve the original account mappings, tombstones and cumulative quota ledger.
+If the cutover fails, pause traffic and keep the new private grants in place. Restore a compatible release or fix the migration forward. Migration 009 replaces the previous claim and completion RPC signatures, so the immediately preceding app also requires a compatibility fix to resume live operations. Restore the database and Storage together only after validating a separate restore, and preserve the original account mappings, tombstones and cumulative quota ledger.
 
 | Order | Migration | Change |
 | --- | --- | --- |
@@ -42,12 +44,16 @@ If the cutover fails, pause traffic and keep the new private grants in place. Re
 | 5 | [202608290005_renoai_record_sync.sql](../supabase/migrations/202608290005_renoai_record_sync.sql) | Compare-and-swap record revisions and tombstones |
 | 6 | [202608290006_renoai_ai_operations.sql](../supabase/migrations/202608290006_renoai_ai_operations.sql) | Durable AI operations, confirmation and expanded usage limits |
 | 7 | [202611290007_retire_legacy_price_catalog.sql](../supabase/migrations/202611290007_retire_legacy_price_catalog.sql) | Retire public access to archived prices and expose the versioned live catalog view |
+| 8 | [202611290008_media_link_rate_limit.sql](../supabase/migrations/202611290008_media_link_rate_limit.sql) | Enforce a shared owner-scoped browser signing window |
+| 9 | [202611290009_ai_dispatch_and_rate_limit.sql](../supabase/migrations/202611290009_ai_dispatch_and_rate_limit.sql) | Separate status rate, reservation, dispatch, and result state |
+| 10 | [202611290012_publish_price_catalog.sql](../supabase/migrations/202611290012_publish_price_catalog.sql) | Publish the new catalog version with full catalog content checksum |
 
 ```bash
 psql "$RENO_ACCEPTANCE_DATABASE_URL" -v ON_ERROR_STOP=1 -f supabase/tests/beta_permissions.sql
 psql "$RENO_ACCEPTANCE_DATABASE_URL" -v ON_ERROR_STOP=1 -f supabase/tests/beta_evidence.sql
 psql "$RENO_ACCEPTANCE_DATABASE_URL" -v ON_ERROR_STOP=1 -f supabase/tests/beta_record_sync.sql
 psql "$RENO_ACCEPTANCE_DATABASE_URL" -v ON_ERROR_STOP=1 -f supabase/tests/beta_operations.sql
+psql "$RENO_ACCEPTANCE_DATABASE_URL" -v ON_ERROR_STOP=1 -f supabase/tests/beta_ai_dispatch.sql
 node scripts/check-staging-supabase.mjs
 ```
 
@@ -55,6 +61,7 @@ node scripts/check-staging-supabase.mjs
 
 - Schedule `/api/internal/cleanup` with `Authorization: Bearer <RENO_CLEANUP_SECRET>`. The route accepts POST and the GET used by Vercel Cron. Run at least daily and alert on failure or backlog so expired data is processed. Seven days is the default inactivity window. Each run works through bounded batches. Schedule additional runs to clear a backlog. Scheduling delays, retries and signed-upload grace can extend when bytes are physically removed. Run the job against staging and record both expired and failed-removal cases. Retain the usage ledger through the cleanup.
 - Set `AI_PAUSED=true` and redeploy to stop new live model reservations. Validate with an untouched repair stage and the provider call count. Calls already sent to Qwen may finish or bill.
+- Confirm the actual provider model and region. The default is now `qwen3.7-flash`. Remove or replace explicit overrides for the retired `qwen3-vl-flash` after checking the model enabled on the target Model Studio account. Use separately approved inference for live provider acceptance. [Official retirement notice](https://www.alibabacloud.com/en/notice/model_studio_notice_on_the_postponed_retirement_of_selected_legacy_models_7d0)
 - Set `RENO_UPLOADS_PAUSED=true` and redeploy to stop new upload authorization. Supabase signed upload tokens have an independent two-hour lifetime and target one path. Previously authorized transfers can still reach Storage before their tokens expire. Leave cleanup enabled, keep reserved capacity charged until reconciliation, and verify token expiry separately from read-link expiry. [Supabase signed upload URLs](https://supabase.com/docs/reference/javascript/storage-from-createsigneduploadurl)
 - For a complete shutdown, pause the host or provider as appropriate and keep an authorized route to run cleanup. An environment variable change usually requires redeployment. Confirm that all active environments use the intended settings.
 
@@ -126,15 +133,9 @@ Use two disposable Google accounts and synthetic records. Capture the commit, de
 | T24 | Existing account, file and quota before and after an Auth.js secret rotation in staging | Owner and data remain associated. A verified user's text-only legacy Demo cache can migrate once on that device. |
 | T25 | Run retention and enable each pause switch with an outstanding upload token | Expired cloud data is processed, usage remains, new operations stop, and residual Storage token behavior matches provider expiry. |
 
-## Verification on this branch
+## Verification results
 
-| Local check | Evidence |
-| --- | --- |
-| Repository checks | 71 Node regression tests passed, including failed-save and failed-deletion recovery. Pricing evaluation matched 34 of 34 expected results. |
-| Demo Chromium | 4 passed. Covered anonymous routes, session renewal, edit and cancel, history, short-screen keyboard navigation, and full report PDFs in A4 and Letter. |
-| Cloud Chromium | 1 passed against local Supabase. Covered two signed uploads, clean-cache deep links, and two-account access boundaries. |
-| Live AI HTTP | 1 passed against the production build, local Supabase and a loopback Qwen stub. Covered owner, replay, quota, the separate pause switches, an already-authorized upload, unknown outcomes, and image inputs restricted to two owned and resized photos. |
-| Supabase migration and permission checks | Applied the seven migrations in order in a disposable Supabase stack. An upgrade fixture preserved the older account association, usage and photo/video data. Four SQL assertion suites passed against PostgreSQL 17.6. The PostgREST and Storage script passed against real local services, including private access, direct transfers, bucket limits, catalog retirement and origin read expiry. |
+The integrated audit records the tested code revision, outcomes and gaps for the Node, Chromium, PostgreSQL, PostgREST, Storage and loopback model suites. Use it with the acceptance matrix above when recording hosted staging results. [Integrated audit and evidence](INTEGRATED_BETA_AUDIT.md#本轮测试与剩余证据)
 
 Staging checks still pending include the real Google OAuth callback for two accounts, the actual Qwen workspace and billing controls, the selected hosting and CDN behavior, a scheduled retention run with hosted Storage, and keyboard behavior on a mobile device. No production or hosted staging records or settings were changed.
 

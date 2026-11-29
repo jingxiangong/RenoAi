@@ -2,7 +2,7 @@
 
 **AI-assisted repair triage for Singapore homes.** Describe a repair, review the extracted brief, and generate a report for yourself or a contractor. A separate pricing engine supplies an indicative SGD estimate where the catalog and confirmed scope support one.
 
-[Sample walkthrough](docs/walkthrough.md) · [Architecture](docs/architecture.md) · [Pricing evaluation](docs/evaluation.md) · [Beta deployment and acceptance](docs/BETA_RELEASE_CHECKLIST.md)
+[Sample walkthrough](docs/walkthrough.md) · [Architecture](docs/architecture.md) · [Pricing evaluation](docs/evaluation.md) · [Beta deployment and acceptance](docs/BETA_RELEASE_CHECKLIST.md) · [Integrated audit](docs/INTEGRATED_BETA_AUDIT.md) · [Beta cost model](docs/BETA_COST_MODEL.md)
 
 ## Repair workflow
 
@@ -27,11 +27,11 @@ The local text Demo uses deterministic assessment and an illustrative catalog. I
 
 Set `NEXT_PUBLIC_SUPABASE_URL` and the **server-only** `SUPABASE_SERVICE_ROLE_KEY` from the same project. Add its publishable key as `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY` to enable signed browser uploads. Apply the migrations and configure the retention job before opening the Beta. For an existing deployment, follow the account and media cutover procedure. [Migration order and staging checks](docs/BETA_RELEASE_CHECKLIST.md#migrate-the-staging-database)
 
-For live analysis, set `AI_DEMO_MODE=false` and add `QWEN_API_KEY`. The default endpoint is the Singapore OpenAI-compatible Model Studio endpoint. Confirm availability of `QWEN_MODEL` and optional `QWEN_REPAIR_MODEL` for your account and region. The template documents the Beta limits and separate AI and upload pause switches. [Model Studio endpoints](https://www.alibabacloud.com/help/en/model-studio/base-url)
+For live analysis, set `AI_DEMO_MODE=false` and add `QWEN_API_KEY`. The default endpoint is the Singapore OpenAI-compatible Model Studio endpoint and the default model is `qwen3.7-flash`. Confirm availability of `QWEN_MODEL` and optional `QWEN_REPAIR_MODEL` for your account and region. Review existing overrides for retired models. The template documents the Beta limits and separate AI and upload pause switches. [Model Studio endpoints](https://www.alibabacloud.com/help/en/model-studio/base-url) · [Model retirement](https://www.alibabacloud.com/help/en/model-studio/model-depreciation)
 
 Live extraction sends the repair description and eligible attached photos to Qwen. Later calls send the relevant text from the repair and brief. Cloud repairs and photos are eligible for cleanup after seven days by default. Use the repair's delete action to remove a report and request removal of its cloud evidence. [Data lifecycle and provider handling](docs/architecture.md#data-lifecycle)
 
-The default limits are 12 model calls per account per UTC day, 120 site-wide per UTC day, one concurrent operation and three new operations per account per minute, and 500 calls across the Beta. A full repair may use up to three calls. New uploads are limited to two photos per repair, 5 MiB per photo, 50 MiB per account and 1 GiB across the Beta. The storage provider's plan can impose lower limits. [Provider configuration and costs](docs/BETA_RELEASE_CHECKLIST.md#configure-cost-controls)
+The default limits are 12 model call reservations per account per UTC day, 120 site-wide per UTC day, one concurrent operation and three new operations per account per minute, and 500 reservations across the Beta. A full repair may use up to three calls. Status checks and replays have a separate 30-per-minute account limit. New uploads are limited to two photos per repair, 5 MiB per photo, 50 MiB per account and 1 GiB across the Beta. Each account can request up to 60 new browser read links per minute. The storage provider's plan can impose lower limits. [Provider configuration and costs](docs/BETA_RELEASE_CHECKLIST.md#configure-cost-controls)
 
 ## Pricing evidence
 

@@ -12,7 +12,7 @@ The cases cover positive and negated door symptoms, competing jobs, concealed pl
 
 ## Beta catalog
 
-`data/pricing/beta-price-catalog.json` is the versioned source for the app. Version `sg-beta-2026-11-29.1` has nine scoped Demo jobs whose illustrative ranges come from the older bundle. Live pricing is available for one narrow scope.
+`data/pricing/beta-price-catalog.json` is the versioned source for the app. Version `sg-beta-2026-11-29.2` has nine scoped Demo jobs whose illustrative ranges come from the older bundle. Live pricing is available for one narrow scope.
 
 | Work | Published range | Included | Excluded |
 | --- | --- | --- | --- |
@@ -25,5 +25,5 @@ The archived 51-row bundle and 49-row review queue preserve prior research decis
 ## Publish a catalog revision
 
 1. Update the active JSON and bump its version. Record each live price's provider URLs, check date, scope, exclusions and unit. Remove withdrawn live rates or jobs from the new version.
-2. Run `npm run generate:price-migration -- <next-migration-id>_publish_price_catalog.sql`. The command creates a new file and refuses to overwrite a migration. The view replacement publishes the full current set of verified rows.
+2. Run `npm run generate:price-migration -- <next-migration-id>_publish_price_catalog.sql`. The command creates a new file and refuses to overwrite a migration. The view replacement publishes the full current set of verified rows. Its checksum covers the complete catalog, including Demo-only entries.
 3. Run `node scripts/validate-pricing.mjs`, `npm run evaluate:pricing` and `npm test`. Apply the migration and deploy the app revision together. Retire previous deployments to end traffic to their older catalog bundles.
