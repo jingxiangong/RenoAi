@@ -45,10 +45,9 @@ async function loopbackPort() {
   return port;
 }
 
-async function startApp(t, baseProviderURL, options = {}) {
+async function startApp(t, baseProviderURL, options = {}, processLog = []) {
   const port = await loopbackPort();
   const origin = `http://127.0.0.1:${port}`;
-  const processLog = [];
   const child = spawn(process.execPath, [nextBin, "start", "--hostname", "127.0.0.1", "--port", String(port)], {
     env: {
       ...process.env,
@@ -88,15 +87,17 @@ function sha256(value) {
   return createHash("sha256").update(value).digest("hex");
 }
 
-async function account() {
+async function account(maxAge) {
   const googleSubject = `ai-fixture-${randomUUID()}`;
+  const email = `${googleSubject}@example.test`;
   const cookie = await encode({
-    secret, salt: browserCookieName,
-    token: { sub: googleSubject, googleSubject, googleEmailVerified: true, email: `${googleSubject}@example.test` },
+    secret, salt: browserCookieName, maxAge,
+    token: { sub: googleSubject, googleSubject, googleEmailVerified: true, email },
   });
   return {
     cookie: `${browserCookieName}=${cookie}`,
     scope: sha256(`renoai-browser-account:${sha256(`renoai-google-account:${googleSubject}`)}`),
+    email,
   };
 }
 
@@ -195,7 +196,10 @@ test("Next and Supabase enforce live operation reuse and fail closed before call
   await new Promise((resolve) => provider.listen(0, "127.0.0.1", resolve));
   t.after(() => { provider.closeAllConnections(); provider.close(); });
   const providerURL = `http://127.0.0.1:${provider.address().port}/v1`;
-  let app = await startApp(t, providerURL);
+  const authenticationLog = [];
+  let app = await startApp(t, providerURL, {}, authenticationLog);
+  const expired = await account(-120);
+  assert.equal((await api(app, expired, "data", undefined, "GET")).status, 401);
   const first = await account();
   const second = await account();
   const home = await createHome(app, first);
@@ -345,4 +349,5 @@ test("Next and Supabase enforce live operation reuse and fail closed before call
   calls[4].complete();
   assert.deepEqual((await Promise.all(contenders)).map(({ status }) => status).sort(), [200, 429]);
   assert.equal(calls.length, 5);
+  assert.ok(!authenticationLog.join("").includes(expired.email), "Auth logs must exclude expired session claims");
 });

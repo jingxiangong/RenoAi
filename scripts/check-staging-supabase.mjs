@@ -99,6 +99,10 @@ try {
   await delay(2100);
   const expiredRead = await fetch(expiring.data.signedUrl, { signal: AbortSignal.timeout(15_000) });
   assert(!expiredRead.ok, "Storage origin accepted an expired read token.");
+  const renewed = await serverBucket.createSignedUrl(readPath, 600, { cacheNonce: randomUUID() });
+  assert(!renewed.error && renewed.data?.signedUrl, "An expired read token could not be renewed.");
+  const renewedRead = await fetch(renewed.data.signedUrl, { signal: AbortSignal.timeout(15_000) });
+  assert(renewedRead.ok, "Renewed signed token could not read the fixture.");
 
   const publicRead = await fetch(visitorBucket.getPublicUrl(readPath).data.publicUrl, {
     signal: AbortSignal.timeout(15_000),

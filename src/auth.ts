@@ -34,6 +34,14 @@ const googleFetch: typeof fetch = async (...args) => {
 
 export const { handlers, auth, signIn, signOut } = NextAuth({
   secret: process.env.AUTH_SECRET?.trim(),
+  logger: {
+    error(error) {
+      const cause = error.cause as { err?: { code?: string } } | undefined;
+      if (cause?.err?.code === "ERR_JWT_EXPIRED") return;
+      // Auth.js errors can carry decoded profile claims or provider responses.
+      console.error("RenoAI authentication failed", error.name);
+    },
+  },
   providers: [
     Google({
       clientId: process.env.AUTH_GOOGLE_ID?.trim(),
