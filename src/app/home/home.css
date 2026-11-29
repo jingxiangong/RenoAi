@@ -22,7 +22,7 @@
 .home-hero p { margin: 1px 0 0; color: #939090; font-size: 16px; font-weight: 300; line-height: 21px; letter-spacing: -.16px; }
 
 @media (max-width: 480px) {
-  .home-shell:has(.composer-textarea:focus) .brief-bottom-nav {
+  .home-shell:has(.composer-card:focus-within) .brief-bottom-nav {
     position: static;
     margin-top: 24px;
     transform: none;
