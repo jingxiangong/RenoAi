@@ -16,14 +16,16 @@ const hook = registerHooks({
   },
 });
 const { requestQwen } = await import("../../src/server/ai/qwen.ts");
+const { getAnalysisAvailability, qwenLimits } = await import("../../src/server/ai/config.ts");
 after(() => hook.deregister());
 
 function providerEnvironment(t) {
-  const keys = ["QWEN_API_KEY", "QWEN_MODEL", "AI_PAUSED"];
-  const previous = Object.fromEntries(keys.map((key) => [key, process.env[key]]));
-  process.env.QWEN_API_KEY = "local-test";
-  process.env.QWEN_MODEL = "";
-  process.env.AI_PAUSED = "false";
+  const settings = {
+    AI_DEMO_MODE: "false", AI_PAUSED: "false", QWEN_API_KEY: "local-test", QWEN_MODEL: "",
+    NEXT_PUBLIC_SUPABASE_URL: "http://127.0.0.1:1", SUPABASE_SERVICE_ROLE_KEY: "local-test",
+  };
+  const previous = Object.fromEntries(Object.keys(settings).map((key) => [key, process.env[key]]));
+  Object.assign(process.env, settings);
   t.after(() => {
     for (const [key, old] of Object.entries(previous)) {
       if (old === undefined) delete process.env[key];
@@ -31,6 +33,41 @@ function providerEnvironment(t) {
     }
   });
 }
+
+test("the Beta reservation limit can be configured below 500 but cannot be raised above it", (t) => {
+  const previous = process.env.QWEN_BETA_CALL_LIMIT;
+  t.after(() => {
+    if (previous === undefined) delete process.env.QWEN_BETA_CALL_LIMIT;
+    else process.env.QWEN_BETA_CALL_LIMIT = previous;
+  });
+  delete process.env.QWEN_BETA_CALL_LIMIT;
+  assert.equal(qwenLimits().p_beta_call_limit, 500);
+  process.env.QWEN_BETA_CALL_LIMIT = "175";
+  assert.equal(qwenLimits().p_beta_call_limit, 175);
+  process.env.QWEN_BETA_CALL_LIMIT = "1000";
+  assert.equal(qwenLimits().p_beta_call_limit, 500);
+});
+
+test("live Qwen requires explicit opt-in and a pause prevents dispatch", async (t) => {
+  providerEnvironment(t);
+  const fetch = t.mock.method(globalThis, "fetch", () => assert.fail("Unexpected model fetch"));
+  const callbacks = {
+    beforeDispatch: async () => assert.fail("Unexpected dispatch"),
+    onUsage: () => assert.fail("Unexpected usage"),
+    onReceipt: () => assert.fail("Unexpected receipt"),
+  };
+  delete process.env.AI_DEMO_MODE;
+  assert.equal(getAnalysisAvailability().mode, "demo");
+  await assert.rejects(requestQwen({ ...modelInput(), callbacks }), { status: 503 });
+  process.env.AI_DEMO_MODE = "flase";
+  await assert.rejects(requestQwen({ ...modelInput(), callbacks }), { status: 503 });
+  process.env.AI_DEMO_MODE = "false";
+  assert.equal(getAnalysisAvailability().mode, "live");
+  process.env.AI_PAUSED = " TRUE ";
+  assert.equal(getAnalysisAvailability().paused, true);
+  await assert.rejects(requestQwen({ ...modelInput(), callbacks }), { status: 503 });
+  assert.equal(fetch.mock.callCount(), 0);
+});
 
 function modelInput() {
   return {

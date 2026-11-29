@@ -47,15 +47,21 @@ async function waitForOperation<T>(
   fallback: string,
   signal?: AbortSignal,
 ) {
-  const deadline = Date.now() + 45_000;
-  let statusOnly = false;
-  while (true) {
-    const body = statusOnly ? { ...input, status_only: true } : input;
-    const outcome = await postRepair<OperationResult<T>>(endpoint, scope, body, fallback, signal);
-    if (outcome.state !== "pending") return outcome;
-    if (Date.now() >= deadline) throw new Error("This analysis is still running. Check its status again shortly.");
-    statusOnly = true;
-    await waitForStatusCheck(signal);
+  const timeout = AbortSignal.timeout(45_000);
+  const waitSignal = signal ? AbortSignal.any([signal, timeout]) : timeout;
+  let body = input;
+  try {
+    while (true) {
+      const outcome = await postRepair<OperationResult<T>>(endpoint, scope, body, fallback, waitSignal);
+      if (outcome.state !== "pending") return outcome;
+      body = { ...input, status_only: true };
+      await waitForStatusCheck(waitSignal);
+    }
+  } catch (error) {
+    if (timeout.aborted && !signal?.aborted) {
+      throw new Error("Stopped waiting for this analysis. Resume from your saved repair to check for a result.");
+    }
+    throw error;
   }
 }
 

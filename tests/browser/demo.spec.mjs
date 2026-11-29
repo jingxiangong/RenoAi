@@ -145,6 +145,22 @@ test("stopping analysis wait leaves the saved repair and stops browser status re
   expect(calls[0]).not.toHaveProperty("status_only", true);
 });
 
+test("a stalled analysis response reaches the browser deadline without an automatic retry", async ({ context, page, baseURL }) => {
+  await page.addInitScript(() => {
+    const timeout = AbortSignal.timeout.bind(AbortSignal);
+    AbortSignal.timeout = (ms) => timeout(ms === 45_000 ? 1_000 : ms);
+  });
+  await signInLocally(context, baseURL, "stalled-analysis-fixture");
+  await addHome(page, "HDB", "Analysis deadline fixture");
+  let calls = 0;
+  // Keep the request pending so the browser deadline must abort it.
+  await page.route("**/api/problem-brief", () => { calls++; });
+  await submitRepair(page, "My bedroom door rubs against the floor and will not close properly.");
+  await expect(page.getByText("Stopped waiting for this analysis.", { exact: false })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Resume analysis" })).toBeVisible();
+  expect(calls).toBe(1);
+});
+
 test("history signs thumbnails only near the viewport", async ({ context, page, baseURL }) => {
   await signInLocally(context, baseURL, "history-thumbnails");
   await addHome(page, "HDB", "Thumbnail fixture");

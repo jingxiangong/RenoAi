@@ -54,7 +54,7 @@ async function startApp(t, baseProviderURL, options = {}, processLog = []) {
       AUTH_SECRET: secret, AUTH_URL: origin, NEXT_TELEMETRY_DISABLED: "1",
       AI_DEMO_MODE: "false", AI_PAUSED: "false", QWEN_API_KEY: "isolated-qwen-stub", QWEN_BASE_URL: baseProviderURL,
       QWEN_REPAIR_MODEL: "repair-fixture", QWEN_MODEL: "",
-      QWEN_ACCOUNT_DAILY_LIMIT: "2", QWEN_SITE_DAILY_LIMIT: "1000", QWEN_BETA_CALL_LIMIT: "1000",
+      QWEN_ACCOUNT_DAILY_LIMIT: "2", QWEN_SITE_DAILY_LIMIT: "1000", QWEN_BETA_CALL_LIMIT: "500",
       QWEN_ACCOUNT_CONCURRENT_LIMIT: "1", QWEN_ACCOUNT_PER_MINUTE_LIMIT: "3", RENO_AI_STATUS_PER_MINUTE: "4",
       ...options,
     },
@@ -348,6 +348,18 @@ test("Next and Supabase enforce live operation reuse and fail closed before call
   await waitForCalls(calls, 5);
   calls[4].complete();
   assert.deepEqual((await Promise.all(contenders)).map(({ status }) => status).sort(), [200, 429]);
+  assert.equal(calls.length, 5);
+
+  const total = await localDatabase.from("reno_qwen_calls").select("id", { count: "exact", head: true });
+  assert.ifError(total.error);
+  assert.ok(total.count >= 5 && total.count <= 500);
+  const cappedApp = await startApp(t, providerURL, { QWEN_BETA_CALL_LIMIT: String(total.count) });
+  const userC = await account();
+  const homeC = await createHome(cappedApp, userC);
+  const requestC = await save(cappedApp, userC, "request", newRepair(homeC));
+  const overBudget = await api(cappedApp, userC, "problem-brief", { request_id: requestC.id, revision: requestC.revision });
+  assert.equal(overBudget.status, 429);
+  assert.match(overBudget.body.error, /total Beta AI allowance/);
   assert.equal(calls.length, 5);
   assert.ok(!authenticationLog.join("").includes(expired.email), "Auth logs must exclude expired session claims");
 });

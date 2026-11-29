@@ -71,8 +71,8 @@ export async function claimRepairOperation(key: OperationKey, options: {
       p_status_limit: analysisStatusLimit(),
       p_status_only: options.statusOnly ?? false,
     }).abortSignal(AbortSignal.timeout(5_000));
-    if (error) throw error;
-    result = validateOutcome(data);
+    if (error && error.code !== "PT429") throw error;
+    result = error ? { state: "beta_limit" } : validateOutcome(data);
   } catch {
     console.error("RenoAI operation or quota check unavailable");
     throw new RepairApiError(503, "Analysis is unavailable because operations and usage limits could not be checked.");

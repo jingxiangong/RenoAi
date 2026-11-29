@@ -3,6 +3,7 @@ import "server-only";
 import type { ZodType } from "zod";
 import { readBoundedJson } from "@/server/http/bounded-body";
 import { RepairApiError } from "@/server/http/repair-error";
+import { getAnalysisAvailability } from "./config";
 import { QwenUnknownOutcome, type QwenStage, type QwenUsage, type ProviderReceipt } from "./qwen-quota";
 
 const DEFAULT_MODEL = "qwen3.7-flash";
@@ -39,7 +40,10 @@ export async function requestQwen<T>({ stage, system, input, schema, images = []
   callbacks: QwenCallbacks;
 }): Promise<T> {
   const apiKey = process.env.QWEN_API_KEY?.trim();
-  if (!apiKey || process.env.AI_PAUSED === "true") throw new RepairApiError(503, "Live AI is unavailable.");
+  const availability = getAnalysisAvailability();
+  if (!apiKey || availability.mode !== "live" || !availability.available) {
+    throw new RepairApiError(503, "Live AI is unavailable.");
+  }
   const baseURL = process.env.QWEN_BASE_URL?.trim() || "https://dashscope-intl.aliyuncs.com/compatible-mode/v1";
   const defaultModel = process.env.QWEN_MODEL || DEFAULT_MODEL;
   const model = stage === "repair" ? process.env.QWEN_REPAIR_MODEL || defaultModel : defaultModel;

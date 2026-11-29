@@ -5,6 +5,7 @@ import { PropertySchema } from "@/schemas/property.schema";
 import { RecordIdSchema, RecordRevisionSchema, RepairRequestSchema } from "@/schemas/repair-request.schema";
 import { AccountAccessError, authenticateAccount } from "@/server/account";
 import { listAccountRecords, mutateAccountRecord } from "@/server/account-data/repository";
+import { getAnalysisAvailability } from "@/server/ai/config";
 import { readBoundedJson } from "@/server/http/bounded-body";
 import { RepairApiError } from "@/server/http/repair-error";
 import { privateCloudConfigured } from "@/server/supabase";
@@ -37,7 +38,7 @@ export const HEAD = accountRoute("Unable to check your session.", async () =>
 );
 
 export const GET = accountRoute("Unable to load saved data.", async (_request, account) => {
-  if (!privateCloudConfigured() && process.env.AI_DEMO_MODE === "true") return json({ mode: "local" });
+  if (!privateCloudConfigured() && getAnalysisAvailability().mode === "demo") return json({ mode: "local" });
   const { ownerId } = await account.getCloudIdentity();
   return json({ mode: "cloud", ...await listAccountRecords(ownerId) });
 });

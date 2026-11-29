@@ -12,10 +12,10 @@ Use [the environment template](../.env.example) for the full list and defaults. 
 | `RENO_LEGACY_OWNER_SECRET` | Original deployment `AUTH_SECRET` needed for first-time automatic association of verified Gmail or Googlemail accounts |
 | `NEXT_PUBLIC_SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY` | Server-owned cloud data and quota access |
 | `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY` | Browser client for scoped direct uploads |
-| `AI_DEMO_MODE`, `AI_PAUSED` | Server-selected Demo or live mode and live-call pause |
+| `AI_DEMO_MODE`, `AI_PAUSED` | Live requires explicit `AI_DEMO_MODE=false`. Set `AI_PAUSED=true` to pause Live. |
 | `QWEN_API_KEY`, `QWEN_BASE_URL`, `QWEN_MODEL`, `QWEN_REPAIR_MODEL` | Live inference provider, endpoint and models |
 | `QWEN_ACCOUNT_DAILY_LIMIT`, `QWEN_SITE_DAILY_LIMIT` | Daily reservation limits of 12 and 120 by default, reset at midnight UTC |
-| `QWEN_ACCOUNT_CONCURRENT_LIMIT`, `QWEN_ACCOUNT_PER_MINUTE_LIMIT`, `QWEN_BETA_CALL_LIMIT` | Defaults of one, three and 500. The cumulative ledger survives repair expiry. |
+| `QWEN_ACCOUNT_CONCURRENT_LIMIT`, `QWEN_ACCOUNT_PER_MINUTE_LIMIT`, `QWEN_BETA_CALL_LIMIT` | Defaults of one, three and 500. The app and database enforce a maximum of 500 across the Beta. `QWEN_BETA_CALL_LIMIT` can lower that limit. The cumulative ledger survives repair expiry. |
 | `RENO_AI_STATUS_PER_MINUTE` | Separate rolling limit of 30 status requests or replays per account by default |
 | `RENO_UPLOADS_PAUSED`, `RENO_UPLOAD_MAX_BYTES` | Stop new upload authorizations and cap finalized photos at 5 MiB by default |
 | `RENO_ACCOUNT_STORAGE_BYTES`, `RENO_SITE_STORAGE_BYTES` | Default limits of 50 MiB and 1 GiB. Leave headroom for the selected plan and existing objects. |
@@ -47,6 +47,7 @@ If the cutover fails, pause traffic and keep the new private grants in place. Re
 | 8 | [202611290008_media_link_rate_limit.sql](../supabase/migrations/202611290008_media_link_rate_limit.sql) | Enforce a shared owner-scoped browser signing window |
 | 9 | [202611290009_ai_dispatch_and_rate_limit.sql](../supabase/migrations/202611290009_ai_dispatch_and_rate_limit.sql) | Separate status rate, reservation, dispatch, and result state |
 | 10 | [202611290012_publish_price_catalog.sql](../supabase/migrations/202611290012_publish_price_catalog.sql) | Publish the new catalog version with full catalog content checksum |
+| 11 | [202611290013_enforce_beta_model_call_ceiling.sql](../supabase/migrations/202611290013_enforce_beta_model_call_ceiling.sql) | Enforce the 500-reservation Beta ceiling at the database ledger |
 
 ```bash
 psql "$RENO_ACCEPTANCE_DATABASE_URL" -v ON_ERROR_STOP=1 -f supabase/tests/beta_permissions.sql
@@ -54,6 +55,7 @@ psql "$RENO_ACCEPTANCE_DATABASE_URL" -v ON_ERROR_STOP=1 -f supabase/tests/beta_e
 psql "$RENO_ACCEPTANCE_DATABASE_URL" -v ON_ERROR_STOP=1 -f supabase/tests/beta_record_sync.sql
 psql "$RENO_ACCEPTANCE_DATABASE_URL" -v ON_ERROR_STOP=1 -f supabase/tests/beta_operations.sql
 psql "$RENO_ACCEPTANCE_DATABASE_URL" -v ON_ERROR_STOP=1 -f supabase/tests/beta_ai_dispatch.sql
+psql "$RENO_ACCEPTANCE_DATABASE_URL" -v ON_ERROR_STOP=1 -f supabase/tests/beta_model_call_ceiling.sql
 node scripts/check-staging-supabase.mjs
 ```
 
@@ -61,6 +63,7 @@ node scripts/check-staging-supabase.mjs
 
 - Schedule `/api/internal/cleanup` with `Authorization: Bearer <RENO_CLEANUP_SECRET>`. The route accepts POST and the GET used by Vercel Cron. Run at least daily and alert on failure or backlog so expired data is processed. Seven days is the default inactivity window. Each run works through bounded batches. Schedule additional runs to clear a backlog. Scheduling delays, retries and signed-upload grace can extend when bytes are physically removed. Run the job against staging and record both expired and failed-removal cases. Retain the usage ledger through the cleanup.
 - Set `AI_PAUSED=true` and redeploy to stop new live model reservations. Validate with an untouched repair stage and the provider call count. Calls already sent to Qwen may finish or bill.
+- Keep the cumulative ledger when restoring or migrating the app. At the Beta allowance, new paid operations stop while report reads and completed results remain available. Run the model ceiling SQL fixture only against an isolated database before opening it to traffic. It creates synthetic reservations in a rolled-back transaction.
 - Confirm the actual provider model and region. The default is now `qwen3.7-flash`. Remove or replace explicit overrides for the retired `qwen3-vl-flash` after checking the model enabled on the target Model Studio account. Use separately approved inference for live provider acceptance. [Official retirement notice](https://www.alibabacloud.com/en/notice/model_studio_notice_on_the_postponed_retirement_of_selected_legacy_models_7d0)
 - Set `RENO_UPLOADS_PAUSED=true` and redeploy to stop new upload authorization. Supabase signed upload tokens have an independent two-hour lifetime and target one path. Previously authorized transfers can still reach Storage before their tokens expire. Leave cleanup enabled, keep reserved capacity charged until reconciliation, and verify token expiry separately from read-link expiry. [Supabase signed upload URLs](https://supabase.com/docs/reference/javascript/storage-from-createsigneduploadurl)
 - For a complete shutdown, pause the host or provider as appropriate and keep an authorized route to run cleanup. An environment variable change usually requires redeployment. Confirm that all active environments use the intended settings.
