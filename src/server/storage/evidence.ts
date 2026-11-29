@@ -6,7 +6,7 @@ import { readBoundedBody } from "@/server/http/bounded-body";
 import { RepairApiError } from "@/server/http/repair-error";
 import { createRenoPrivateSupabase, EVIDENCE_BUCKET } from "@/server/supabase";
 import { isSupportedPhoto, type PhotoContentType } from "./photo";
-import { accountStorageMaxBytes, mediaReadTtlSeconds, siteStorageMaxBytes, uploadMaxBytes } from "./settings";
+import { accountStorageMaxBytes, mediaReadLinksPerMinute, mediaReadTtlSeconds, siteStorageMaxBytes, uploadMaxBytes } from "./settings";
 
 const extension: Record<PhotoContentType, string> = {
   "image/jpeg": "jpg", "image/png": "png", "image/webp": "webp",
@@ -20,7 +20,6 @@ const evidencePaths = z.object({ storage_path: z.string().max(256) });
 const evidenceData = z.object({
   evidence: z.object({
     photos: z.array(z.unknown()).max(50).optional(),
-    videos: z.array(z.unknown()).max(100).optional(),
   }).optional(),
 });
 
@@ -44,7 +43,7 @@ async function requestPaths(supabase: PrivateClient, ownerId: string, requestId:
     return media.success && isOwnedPath(ownerId, requestId, media.data.storage_path) ? [media.data.storage_path] : [];
   });
   const photos = parsed.data.evidence?.photos ?? [];
-  return { photos: paths(photos), photoCount: photos.length, videos: paths(parsed.data.evidence?.videos ?? []) };
+  return { photos: paths(photos), photoCount: photos.length };
 }
 
 async function cancel(supabase: PrivateClient, ownerId: string, requestId: string, paths: string[]) {
@@ -122,7 +121,7 @@ export async function completeEvidenceUpload(ownerId: string, requestId: string,
 
   const signed = await bucket.createSignedUrl(path, 60);
   if (signed.error) throw signed.error;
-  const response = await fetch(signed.data.signedUrl, { cache: "no-store", signal: AbortSignal.timeout(10_000) });
+  const response = await fetch(signed.data.signedUrl, { cache: "no-store", redirect: "error", signal: AbortSignal.timeout(10_000) });
   if (!response.ok) throw new RepairApiError(409, "The upload could not be verified. Try again.");
   const bytes = await readBoundedBody(response, uploadMaxBytes());
   if (bytes.byteLength !== reservation.declared_bytes
@@ -142,15 +141,21 @@ export async function completeEvidenceUpload(ownerId: string, requestId: string,
 async function signPath(supabase: PrivateClient, path: string) {
   const ttl = mediaReadTtlSeconds();
   const { data, error } = await supabase.storage.from(EVIDENCE_BUCKET).createSignedUrl(path, ttl, { cacheNonce: randomUUID() });
-  if (error) throw new RepairApiError(404, "Photo or video not found.");
+  if (error?.status === 404 || error?.statusCode === "404") throw new RepairApiError(404, "Photo or video not found.");
+  if (error) throw error;
   return { url: data.signedUrl, expiresAt: new Date(Date.now() + ttl * 1_000).toISOString() };
 }
 
 export async function signEvidenceRead(ownerId: string, requestId: string, path: string) {
   assertOwnedPath(ownerId, requestId, path);
   const supabase = createRenoPrivateSupabase();
-  const { photos, videos } = await requestPaths(supabase, ownerId, requestId);
-  if (![...photos, ...videos].includes(path)) throw new RepairApiError(404, "Photo or video not found.");
+  const { data: status, error } = await supabase.rpc("reno_reserve_media_link", {
+    p_owner_id: ownerId, p_request_id: requestId, p_path: path, p_per_minute_limit: mediaReadLinksPerMinute(),
+  });
+  if (error) throw error;
+  if (status === "not_found") throw new RepairApiError(404, "Photo or video not found.");
+  if (status === "rate_limit") throw new RepairApiError(429, "Too many photo requests. Try again in a minute.");
+  if (status !== "allowed") throw new Error("Unexpected evidence link reservation result.");
   return signPath(supabase, path);
 }
 

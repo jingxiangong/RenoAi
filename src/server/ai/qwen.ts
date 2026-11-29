@@ -3,9 +3,9 @@ import "server-only";
 import type { ZodType } from "zod";
 import { readBoundedJson } from "@/server/http/bounded-body";
 import { RepairApiError } from "@/server/http/repair-error";
-import { QwenUnknownOutcome, type QwenStage, type QwenUsage } from "./qwen-quota";
+import { QwenUnknownOutcome, type QwenStage, type QwenUsage, type ProviderReceipt } from "./qwen-quota";
 
-const DEFAULT_MODEL = "qwen3-vl-flash";
+const DEFAULT_MODEL = "qwen3.7-flash";
 const MAX_INPUT_TEXT_LENGTH = 12_000;
 const MAX_PROVIDER_RESPONSE_BYTES = 200_000;
 const MAX_OUTPUT_TOKENS = 1_200;
@@ -24,13 +24,19 @@ function providerError(status: number) {
   }
 }
 
-export async function requestQwen<T>({ stage, system, input, schema, images = [], onUsage }: {
+export type QwenCallbacks = {
+  beforeDispatch: () => Promise<void>;
+  onUsage: (usage: QwenUsage) => void;
+  onReceipt: (receipt: ProviderReceipt) => void;
+};
+
+export async function requestQwen<T>({ stage, system, input, schema, images = [], callbacks }: {
   stage: QwenStage;
   system: string;
   input: object;
   schema: ZodType<T>;
   images?: string[];
-  onUsage?: (usage: QwenUsage) => void;
+  callbacks: QwenCallbacks;
 }): Promise<T> {
   const apiKey = process.env.QWEN_API_KEY?.trim();
   if (!apiKey || process.env.AI_PAUSED === "true") throw new RepairApiError(503, "Live AI is unavailable.");
@@ -42,6 +48,24 @@ export async function requestQwen<T>({ stage, system, input, schema, images = []
     throw new RepairApiError(400, "The repair brief is too long. Shorten the details and try again.");
   }
 
+  const body = JSON.stringify({
+    model,
+    max_tokens: MAX_OUTPUT_TOKENS,
+    temperature: 0.1,
+    response_format: { type: "json_object" },
+    ...(model === DEFAULT_MODEL ? { enable_thinking: false } : {}),
+    messages: [
+      { role: "system", content: `${system}\nReturn one valid JSON object. No markdown fences.` },
+      {
+        role: "user",
+        content: images.length ? [
+          { type: "text", text: promptInput },
+          ...images.map((url) => ({ type: "image_url", image_url: { url } })),
+        ] : promptInput,
+      },
+    ],
+  });
+  await callbacks.beforeDispatch();
   const signal = AbortSignal.timeout(30_000);
   let response: Response;
   try {
@@ -50,34 +74,23 @@ export async function requestQwen<T>({ stage, system, input, schema, images = []
       redirect: "error",
       headers: { "Content-Type": "application/json", Authorization: `Bearer ${apiKey}` },
       signal,
-      body: JSON.stringify({
-        model,
-        max_tokens: MAX_OUTPUT_TOKENS,
-        temperature: 0.1,
-        response_format: { type: "json_object" },
-        messages: [
-          { role: "system", content: `${system}\nReturn one valid JSON object. No markdown fences.` },
-          {
-            role: "user",
-            content: images.length ? [
-              { type: "text", text: promptInput },
-              ...images.map((url) => ({ type: "image_url", image_url: { url } })),
-            ] : promptInput,
-          },
-        ],
-      }),
+      body,
     });
   } catch {
     throw new QwenUnknownOutcome();
   }
-  if (response.status >= 500 || response.status === 408) throw new QwenUnknownOutcome();
-  if (!response.ok) throw providerError(response.status);
+  callbacks.onReceipt({ httpStatus: response.status });
+  if (!response.ok) {
+    void response.body?.cancel().catch(() => undefined);
+    if (response.status >= 500 || response.status === 408) throw new QwenUnknownOutcome();
+    throw providerError(response.status);
+  }
 
   let choice: { message?: { content?: unknown }; finish_reason?: string } | undefined;
   try {
     const payload = await readBoundedJson(response, MAX_PROVIDER_RESPONSE_BYTES) as { choices?: typeof choice[]; usage?: unknown };
     const usage = parseUsage(payload?.usage);
-    if (usage) onUsage?.(usage);
+    if (usage) callbacks.onUsage(usage);
     choice = payload?.choices?.[0];
   } catch (error) {
     if (signal.aborted || !(error instanceof RepairApiError)) throw new QwenUnknownOutcome();
@@ -88,7 +101,8 @@ export async function requestQwen<T>({ stage, system, input, schema, images = []
     throw new RepairApiError(502, "Qwen reached the response limit. The operation was recorded.");
   }
   const invalidBrief = () => new RepairApiError(502, "Qwen did not return usable repair details. The operation was recorded.");
-  const content = choice?.message?.content;
+  if (choice?.finish_reason !== "stop") throw invalidBrief();
+  const content = choice.message?.content;
   if (typeof content !== "string" || !content.trim()) throw invalidBrief();
   let repair: unknown;
   try {
@@ -98,6 +112,7 @@ export async function requestQwen<T>({ stage, system, input, schema, images = []
   }
   const output = schema.safeParse(repair);
   if (!output.success) throw invalidBrief();
+  callbacks.onReceipt({ httpStatus: response.status, outputValid: true });
   return output.data;
 }
 

@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import { createClient } from "@supabase/supabase-js";
 import catalog from "../data/pricing/beta-price-catalog.json" with { type: "json" };
@@ -30,6 +30,7 @@ const privateTables = [
   "reno_evidence_objects",
   "reno_qwen_calls",
   "reno_repair_operations",
+  "reno_media_link_windows",
 ];
 
 for (const table of privateTables) {
@@ -56,6 +57,7 @@ const prefix = `beta-acceptance-${randomUUID()}`;
 const readPath = `${prefix}/read.png`;
 const unsignedPath = `${prefix}/unsigned.png`;
 const signedUploadPath = `${prefix}/signed.png`;
+const wrongSignedUploadPath = `${prefix}/different.png`;
 const oversizedPath = `${prefix}/oversized.png`;
 const videoPath = `${prefix}/blocked.mp4`;
 const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a+qkAAAAASUVORK5CYII=", "base64");
@@ -105,8 +107,14 @@ try {
 
   const signedUpload = await serverBucket.createSignedUploadUrl(signedUploadPath, { upsert: false });
   assert(!signedUpload.error && signedUpload.data?.token, "Server could not sign a fixture upload.");
+  const wrongTarget = await visitorBucket.uploadToSignedUrl(wrongSignedUploadPath, signedUpload.data.token, png, fileOptions);
+  assert(wrongTarget.error, "An upload token could be used for a different path.");
   const uploaded = await visitorBucket.uploadToSignedUrl(signedUploadPath, signedUpload.data.token, png, fileOptions);
   assert(!uploaded.error, `Authorized direct transfer failed: ${uploaded.error?.message}`);
+  const overwritten = await visitorBucket.uploadToSignedUrl(
+    signedUploadPath, signedUpload.data.token, Buffer.alloc(8), { ...fileOptions, upsert: true },
+  );
+  assert(overwritten.error, "Reusing a non-upsert token overwrote an existing object.");
   const info = await serverBucket.info(signedUploadPath);
   assert(!info.error, "Server cannot inspect its signed upload.");
   assert.equal(info.data?.cacheControl, "max-age=0", "Signed upload did not get the expected short cache policy.");
@@ -129,8 +137,28 @@ try {
   );
   assert(video.error, "Storage accepted a signed video upload.");
 } finally {
-  const cleanup = await serverBucket.remove([readPath, unsignedPath, signedUploadPath, oversizedPath, videoPath]);
+  const cleanup = await serverBucket.remove([readPath, unsignedPath, signedUploadPath, wrongSignedUploadPath, oversizedPath, videoPath]);
   assert(!cleanup.error, `Could not remove staging fixture ${prefix}: ${cleanup.error?.message}`);
 }
 
-console.log("Passed Supabase checks for PostgREST permissions, private Storage, signed transfers, and bucket limits.");
+const ownerId = createHash("sha256").update(prefix).digest("hex");
+const linkedPath = `${ownerId}/${prefix}/${randomUUID()}.jpg`;
+const signing = { p_owner_id: ownerId, p_request_id: prefix, p_path: linkedPath, p_per_minute_limit: 1 };
+try {
+  const linked = await admin.from("reno_requests").insert({
+    owner_id: ownerId, id: prefix, data: { evidence: { photos: [{ storage_path: linkedPath }] } },
+  });
+  assert(!linked.error, "Could not create the media rate-limit fixture.");
+  const denied = await visitor.rpc("reno_reserve_media_link", signing);
+  assert(denied.error, "A public role could access the private media RPC.");
+  const requests = await Promise.all(Array.from({ length: 2 }, () => admin.rpc("reno_reserve_media_link", signing)));
+  assert(requests.every(({ error }) => !error), "A media rate reservation failed unexpectedly.");
+  assert.deepEqual(requests.map(({ data }) => data).sort(), ["allowed", "rate_limit"], "Concurrent contenders used the last media slot twice.");
+  const unlinked = await admin.rpc("reno_reserve_media_link", { ...signing, p_path: `${ownerId}/${prefix}/${randomUUID()}.jpg` });
+  assert(!unlinked.error && unlinked.data === "not_found", "An unlinked object path passed media authorization.");
+} finally {
+  const cleanup = await admin.from("reno_requests").delete().eq("owner_id", ownerId).eq("id", prefix);
+  assert(!cleanup.error, "Could not remove the media rate-limit fixture.");
+}
+
+console.log("Passed Supabase checks for PostgREST permissions, private Storage, signed transfers, bucket limits and concurrent link authorization.");

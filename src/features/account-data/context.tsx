@@ -33,17 +33,18 @@ function AccountSync({ children }: { children: ReactNode }) {
   useEffect(() => {
     if (!store.scope) return;
     void store.syncFromCloud();
-    const refresh = () => { void store.syncFromCloud(true); };
+    const refresh = () => { void store.syncOnFocus(); };
+    const retryWhenOnline = () => { void store.retrySync(); };
     const refreshWhenVisible = () => { if (!document.hidden) refresh(); };
     document.addEventListener("visibilitychange", refreshWhenVisible);
     window.addEventListener("renoai:account-changed", store.markAccountChanged);
     window.addEventListener("focus", refresh);
-    window.addEventListener("online", refresh);
+    window.addEventListener("online", retryWhenOnline);
     return () => {
       document.removeEventListener("visibilitychange", refreshWhenVisible);
       window.removeEventListener("renoai:account-changed", store.markAccountChanged);
       window.removeEventListener("focus", refresh);
-      window.removeEventListener("online", refresh);
+      window.removeEventListener("online", retryWhenOnline);
     };
   }, [store]);
 

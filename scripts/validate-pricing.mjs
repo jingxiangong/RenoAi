@@ -41,7 +41,10 @@ for (const row of catalog.rows) {
 }
 
 const migrations = new URL("../supabase/migrations/", import.meta.url);
-const latest = (await readdir(migrations)).filter((file) => /^\d{12}_(?:retire_legacy_price_catalog|publish_price_catalog)\.sql$/.test(file)).sort().at(-1);
-assert.ok(latest, "The public catalog migration is missing.");
-assert.equal(await readFile(new URL(latest, migrations), "utf8"), renderPriceMigration(catalog), "Publish a new migration when the versioned catalog changes.");
+const publications = (await readdir(migrations)).filter((file) => /^\d{12}_(?:retire_legacy_price_catalog|publish_price_catalog)\.sql$/.test(file)).sort();
+assert.ok(publications.length, "The public catalog migration is missing.");
+const publicationSql = await Promise.all(publications.map((file) => readFile(new URL(file, migrations), "utf8")));
+const versions = publicationSql.map((sql) => /^-- Generated from beta-price-catalog\.json \(([^)]+)\)\./.exec(sql)?.[1]);
+assert.ok(versions.every(Boolean) && new Set(versions).size === versions.length, "Each catalog migration needs a distinct version.");
+assert.equal(publicationSql.at(-1), renderPriceMigration(catalog), "Bump the catalog version and publish a new migration when catalog data changes.");
 console.log(`Validated ${legacyRows.length} archived price rows and ${catalog.rows.length} scoped Beta jobs (${catalog.rows.filter(({ live }) => live).length} with verified prices).`);

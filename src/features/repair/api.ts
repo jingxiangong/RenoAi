@@ -1,8 +1,9 @@
 type RepairEndpoint = "/api/problem-brief" | "/api/clarify" | "/api/confirm" | "/api/analyse";
 
-export async function postRepair<T>(endpoint: RepairEndpoint, scope: string, input: object, fallback: string): Promise<T> {
+export async function postRepair<T>(endpoint: RepairEndpoint, scope: string, input: object, fallback: string, signal?: AbortSignal): Promise<T> {
   const response = await fetch(endpoint, {
     method: "POST",
+    signal,
     headers: { "Content-Type": "application/json", "x-reno-cache-scope": scope },
     body: JSON.stringify(input),
   });

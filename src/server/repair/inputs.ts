@@ -13,6 +13,7 @@ const requestInput = {
   request_id: RequestIdSchema,
   revision: RevisionSchema.optional(),
 };
+const operationInput = { ...requestInput, status_only: z.literal(true).optional() };
 const localInput = {
   property: PropertySchema.pick({ id: true, home_type: true }).extend({ id: RequestIdSchema }),
   description: z.string().trim().min(1).max(MAX_REPAIR_DESCRIPTION_LENGTH),
@@ -32,12 +33,12 @@ const localConfirmation = z.object({
 });
 
 export const ExtractionInputSchema = z.strictObject({
-  ...requestInput,
+  ...operationInput,
   local: z.object(localInput).optional(),
 });
 
 export const ClarificationInputSchema = z.strictObject({
-  ...requestInput,
+  ...operationInput,
   answers: ClarificationAnswersSchema,
   local: z.object({ ...localInput, existing_problem_brief: ProblemBriefSchema }).optional(),
 });
@@ -48,11 +49,12 @@ export const ConfirmationInputSchema = z.strictObject({
 });
 
 export const FinalAnalysisInputSchema = z.strictObject({
-  ...requestInput,
+  ...operationInput,
   local: z.object({
     problem: ProblemBriefSchema,
     description: z.string().trim().min(1).max(MAX_REPAIR_DESCRIPTION_LENGTH),
     confirmation: localConfirmation,
+    clarification_answers: z.array(clarificationAnswer.shape.answer).max(MAX_CLARIFICATION_QUESTIONS).optional(),
   }).optional(),
 });
 

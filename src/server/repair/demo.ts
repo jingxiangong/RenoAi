@@ -3,16 +3,17 @@ import type { RepairResult } from "@/schemas/repair-result.schema";
 import type { ProblemAnalysisInput } from "./inputs";
 
 const tapWords = /\b(?:tap|faucet)\b|水龙头/i;
-const electricalWords = /\b(?:sockets?|outlets?|power points?|switch(?:es)?|electrical|wires?|wiring|circuit breakers?|down[ -]?lights?|ceiling lights?|light fittings?|light fixtures?)\b|插座|电线|电气|触电/iu;
+const socketWords = /\b(?:sockets?|outlets?|power points?|plug points?)\b|插座/iu;
+const electricalWords = /\b(?:sockets?|outlets?|power points?|plug points?|switch(?:es)?|electrical|wires?|wiring|circuit breakers?|down[ -]?lights?|ceiling lights?|light fittings?|light fixtures?)\b|插座|电线|电气|触电/iu;
 const doorWords = /\b(?:doors?|hinges?)\b|门/iu;
 const doorAlignment = /\b(?:rub(?:s|bing)?|scrap(?:e|es|ing)|sticking|sticks|misalign(?:ed|ment)|sagging|(?:will not|does not|won't|doesn't|cannot|can't) close)\b/iu;
 const uncertainDoor = /\b(?:not|no|never) (?:rubbing|scraping|sticking|sagging)\b|\b(?:not sure|doors|sliding|bifold|fire rated|fire door|main door|glass|cabinet|tap|faucet|door handle|door lock|door closer|crack(?:ed)?|broken|swollen|rotten|replace|replacement)\b/iu;
-const symptomsOfFire = /\b(?:sparks?|sparking|smoke|smoking|flames?|on fire|fire started|burning smell|smells? (?:like )?burn(?:t|ing)|burnt smell|arcing)\b|冒火花|火花|冒烟|起火|烧焦|焦味/iu;
+const symptomsOfFire = /\b(?:sparks?|sparking|smoke|smoking|flames?|on fire|fire started|burn(?:t|ing) (?:smell|odou?r)|smells? (?:(?:of|like) )?burn(?:t|ing)|arcing)\b|冒火花|火花|冒烟|起火|烧焦|焦味/iu;
 
 export function hazardAssessment(text: string): RepairResult | undefined {
   const fire = symptomsOfFire.test(text);
   const electricalHazard = /\b(?:electrical hazard|electric(?:al)? shock|exposed (?:live )?wires?|live wires?|electrocut(?:ed|ion))\b|触电|裸露电线/iu.test(text)
-    || (electricalWords.test(text) && /\b(?:water|wet|damp|moisture|flood(?:ed|ing)?|burnt|overheat(?:ed|ing)?)\b|浸水|进水|潮湿|烧焦/u.test(text.toLowerCase()));
+    || (electricalWords.test(text) && /\b(?:water|wet|damp|moisture|flood(?:ed|ing)?|burnt|charred|scorch(?:ed|ing)?|crackl(?:es?|ing)|overheat(?:ed|ing)?|hot to (?:the )?touch)\b|浸水|进水|潮湿|烧焦/iu.test(text));
   if (fire || electricalHazard) {
     return {
       likely_issue: "Possible fire or electrical hazard",
@@ -35,9 +36,9 @@ export function hazardAssessment(text: string): RepairResult | undefined {
   }
 }
 
-export function problemSafetyText(brief: ProblemBrief, description = "") {
+export function problemSafetyText(brief: ProblemBrief, description = "", additionalEvidence: readonly string[] = []) {
   return [description, brief.affected_item, brief.observed_problem, brief.condition, brief.customer_goal,
-    brief.location, ...Object.values(brief.dynamic_details)].join(" ");
+    brief.location, ...Object.values(brief.dynamic_details), ...additionalEvidence].join(" ");
 }
 const locationWords = /(bedroom|bathroom|kitchen|living room|balcony|卧室|厕所|浴室|厨房|客厅)/;
 const locations: Record<string, string> = {
@@ -50,7 +51,7 @@ const locations: Record<string, string> = {
 
 function inferItem(text: string, category: string | undefined, hazardous: boolean) {
   if (hazardous && electricalWords.test(text)) {
-    if (/socket|outlet|插座/.test(text)) return "Power socket";
+    if (socketWords.test(text)) return "Power socket";
     return "Electrical fixture";
   }
   if (category?.includes("water")) {
@@ -64,7 +65,7 @@ function inferItem(text: string, category: string | undefined, hazardous: boolea
     if (/\bdown[ -]?light\b|筒灯/.test(text)) return "Downlight";
     if (/light|lamp|灯/.test(text)) return "Light fitting";
     if (/switch|开关/.test(text)) return "Light switch";
-    if (/socket|outlet|插座/.test(text)) return "Power socket";
+    if (socketWords.test(text)) return "Power socket";
     return "Electrical fixture";
   }
 
@@ -85,7 +86,7 @@ function inferItem(text: string, category: string | undefined, hazardous: boolea
   if (/leak|water|pipe|tap|漏水|水管|水龙头/.test(text)) {
     return tapWords.test(text) ? "Tap" : "Pipe";
   }
-  if (/socket|power|switch|electric|插座|电/.test(text)) return "Power socket";
+  if (socketWords.test(text) || /power|switch|electric|电/.test(text)) return "Power socket";
   if (/wall|ceiling|crack|paint|墙|天花/.test(text)) return "Wall / ceiling";
   if (/tile|floor|瓷砖|地板/.test(text)) return "Tiles / floor";
   if (/aircon|air conditioner|空调/.test(text)) return "Air conditioner";

@@ -45,14 +45,33 @@ async function waitForOperation<T>(
   scope: string,
   input: object,
   fallback: string,
+  signal?: AbortSignal,
 ) {
   const deadline = Date.now() + 45_000;
+  let statusOnly = false;
   while (true) {
-    const outcome = await postRepair<OperationResult<T>>(endpoint, scope, input, fallback);
+    const body = statusOnly ? { ...input, status_only: true } : input;
+    const outcome = await postRepair<OperationResult<T>>(endpoint, scope, body, fallback, signal);
     if (outcome.state !== "pending") return outcome;
     if (Date.now() >= deadline) throw new Error("This analysis is still running. Check its status again shortly.");
-    await new Promise((resolve) => window.setTimeout(resolve, 1_500));
+    statusOnly = true;
+    await waitForStatusCheck(signal);
   }
+}
+
+function waitForStatusCheck(signal?: AbortSignal) {
+  signal?.throwIfAborted();
+  return new Promise<void>((resolve, reject) => {
+    const timer = window.setTimeout(() => {
+      signal?.removeEventListener("abort", abort);
+      resolve();
+    }, 2_500);
+    function abort() {
+      window.clearTimeout(timer);
+      reject(signal?.reason);
+    }
+    signal?.addEventListener("abort", abort, { once: true });
+  });
 }
 
 function localIntake(store: LocalStore, request: RepairRequest) {
@@ -73,9 +92,10 @@ function withAnalysis(request: RepairRequest, analysis: ProblemAnalysis, answers
   };
 }
 
-export async function runAnalysis(store: LocalStore, requestId: string): Promise<AnalysisUpdate> {
+export async function runAnalysis(store: LocalStore, requestId: string, signal?: AbortSignal): Promise<AnalysisUpdate> {
   const scope = scopedStore(store);
   const request = await store.flushRequest(requestId);
+  signal?.throwIfAborted();
   if (request.status === "draft") throw new Error("Submit this draft before starting analysis.");
   const stage = persistedAnalysisStage(request);
   const cloud = store.syncState().mode === "cloud";
@@ -92,8 +112,9 @@ export async function runAnalysis(store: LocalStore, requestId: string): Promise
         problem: request.analysis.problem_brief,
         description: request.description,
         confirmation,
+        clarification_answers: request.clarification_history?.map(({ answer }) => answer),
       },
-    }, "Analysis could not be completed.");
+    }, "Analysis could not be completed.", signal);
     if (outcome.state === "complete") return destination(applyCloudResult(store, outcome.request));
     return destination(applyLocalResult(store, request, {
       ...request, status: "ready", analysis_stage: "complete", analysis_source: "demo", project: outcome.project,
@@ -104,14 +125,15 @@ export async function runAnalysis(store: LocalStore, requestId: string): Promise
   const outcome = await waitForOperation<{ analysis: ProblemAnalysis }>("/api/problem-brief", scope, {
     ...input,
     local: cloud ? undefined : localIntake(store, request),
-  }, "Unable to prepare your brief.");
+  }, "Unable to prepare your brief.", signal);
   if (outcome.state === "complete") return destination(applyCloudResult(store, outcome.request));
   return destination(applyLocalResult(store, request, withAnalysis(request, outcome.analysis)));
 }
 
-export async function clarifyAnalysis(store: LocalStore, requestId: string, answers: ClarificationAnswer[]): Promise<AnalysisUpdate> {
+export async function clarifyAnalysis(store: LocalStore, requestId: string, answers: ClarificationAnswer[], signal?: AbortSignal): Promise<AnalysisUpdate> {
   const scope = scopedStore(store);
   const request = await store.flushRequest(requestId);
+  signal?.throwIfAborted();
   if (persistedAnalysisStage(request) !== "clarify") return destination(request);
   if (!request.analysis) throw new Error("The current repair brief is missing.");
   const cloud = store.syncState().mode === "cloud";
@@ -120,7 +142,7 @@ export async function clarifyAnalysis(store: LocalStore, requestId: string, answ
     revision: cloud ? request.revision : undefined,
     answers,
     local: cloud ? undefined : { ...localIntake(store, request), existing_problem_brief: request.analysis.problem_brief },
-  }, "We couldn't update the brief.");
+  }, "We couldn't update the brief.", signal);
   if (outcome.state === "complete") return destination(applyCloudResult(store, outcome.request));
   return destination(applyLocalResult(store, request, withAnalysis(request, outcome.analysis, answers)));
 }

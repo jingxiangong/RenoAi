@@ -2,10 +2,12 @@ import "server-only";
 
 import { RepairApiError } from "@/server/http/repair-error";
 import { createRenoPrivateSupabase } from "@/server/supabase";
-import { qwenLimits, type AnalysisSource } from "./config";
+import { analysisStatusLimit, qwenLimits, type AnalysisSource } from "./config";
 
 export type QwenStage = "extract" | "clarify" | "repair";
 export type QwenUsage = Partial<Record<"prompt_tokens" | "completion_tokens" | "total_tokens", number>>;
+export type ProviderReceipt = { httpStatus?: number; outputValid?: boolean };
+
 type OperationKey = {
   ownerId: string;
   requestId: string;
@@ -26,6 +28,7 @@ const quotaMessages: Record<string, string> = {
   site_limit: "RenoAI has reached its daily AI limit. Try again after midnight UTC.",
   concurrent_limit: "Another analysis is already running for this account. Try again shortly.",
   frequency_limit: "Too many new analyses in the last minute. Wait a minute and try again.",
+  status_frequency_limit: "Analysis status is being checked too often. Wait a minute and check again.",
   beta_limit: "RenoAI has reached its total Beta AI allowance. New model calls are paused.",
 };
 
@@ -52,6 +55,7 @@ export async function claimRepairOperation(key: OperationKey, options: {
   usesModel: boolean;
   fingerprint: string;
   startAllowed: boolean;
+  statusOnly?: boolean;
   unavailableMessage: string;
 }): Promise<Claim> {
   let result: ReturnType<typeof validateOutcome>;
@@ -64,6 +68,8 @@ export async function claimRepairOperation(key: OperationKey, options: {
       p_fingerprint: options.fingerprint,
       p_start_allowed: options.startAllowed,
       ...qwenLimits(),
+      p_status_limit: analysisStatusLimit(),
+      p_status_only: options.statusOnly ?? false,
     }).abortSignal(AbortSignal.timeout(5_000));
     if (error) throw error;
     result = validateOutcome(data);
@@ -101,6 +107,7 @@ export async function finishRepairOperation(key: OperationKey, result:
   | { data: object }
   | { error: unknown },
   usage?: QwenUsage,
+  receipt?: ProviderReceipt,
 ): Promise<OperationOutcome> {
   const outcome = "data" in result ? "complete" : result.error instanceof QwenUnknownOutcome ? "unknown" : "failed";
   const error = "error" in result && result.error instanceof RepairApiError ? result.error : undefined;
@@ -112,6 +119,8 @@ export async function finishRepairOperation(key: OperationKey, result:
     p_error_status: error?.status ?? null,
     p_error_message: error?.message ?? null,
     p_usage: usage ?? null,
+    p_provider_http_status: receipt?.httpStatus ?? null,
+    p_provider_output_valid: receipt?.outputValid ?? null,
   }).abortSignal(AbortSignal.timeout(5_000));
   if (databaseError) {
     throw new RepairApiError(503, "Analysis could not confirm its saved outcome. Check this operation again.");
@@ -124,4 +133,11 @@ export async function finishRepairOperation(key: OperationKey, result:
   if (saved.state === "unknown") throw new QwenUnknownOutcome();
   if (error) throw error;
   throw new RepairApiError(502, "The analysis could not be completed. Open the repair to see its current state.");
+}
+
+export async function beginQwenDispatch(key: OperationKey) {
+  const { data, error } = await createRenoPrivateSupabase().rpc("reno_begin_qwen_dispatch", operationKey(key))
+    .abortSignal(AbortSignal.timeout(5_000));
+  if (error) throw new RepairApiError(503, "Analysis could not verify its reservation before dispatch.");
+  if (data !== true) throw new RepairApiError(409, "This analysis changed or expired before sending a model request.");
 }

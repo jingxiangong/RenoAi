@@ -69,3 +69,52 @@ test("extra frame work prevents quoting the door alignment range", () => {
   assert.equal(price.available, false);
   assert.match(price.unavailable_reason, /recommended work/);
 });
+
+test("joined counts and structured quantities cannot use a single-unit estimate", () => {
+  const downlight = {
+    affected_item: "Downlight",
+    observed_problem: "Replace the downlight at the existing point",
+    customer_goal: "Replace the downlight",
+    dynamic_details: {},
+  };
+  const options = { mode: "demo", recommendedWork: "Replace the downlight." };
+  assert.equal(matchPrice(downlight, catalog, options).job_code, "DOWNLIGHT_REPLACEMENT");
+  for (const description of ["Replace 3x downlight", "Replace ３xdownlight", "Replace three recessed downlight"]) {
+    assert.match(matchPrice(downlight, catalog, { ...options, description }).unavailable_reason, /pricing unit/);
+  }
+  for (const number_of_units of [3, 0, "Unknown", null]) {
+    const price = matchPrice({ ...downlight, dynamic_details: { number_of_units } }, catalog, options);
+    assert.match(price.unavailable_reason, /pricing unit/);
+  }
+  assert.equal(matchPrice({ ...downlight, dynamic_details: { number_of_units: 1 } }, catalog, options).available, true);
+});
+
+test("3 aircon units cannot be quoted as a one-unit service", () => {
+  const price = matchPrice({
+    affected_item: "aircon",
+    observed_problem: "Routine aircon maintenance on one aircon",
+    customer_goal: "Service the aircon",
+    dynamic_details: {},
+  }, catalog, { mode: "demo", description: "Need to service 3 aircon units.", recommendedWork: "Service one indoor unit." });
+  assert.equal(price.available, false);
+  assert.match(price.unavailable_reason, /pricing unit/);
+});
+
+test("a high-urgency assessment cannot quote an otherwise eligible alignment", () => {
+  const price = matchPrice({
+    property: "HDB",
+    affected_item: "bedroom door",
+    observed_problem: "One existing hinged bedroom door rubs against the floor",
+    customer_goal: "Adjust the door alignment",
+    dynamic_details: {},
+  }, catalog, { mode: "live", recommendedWork: "Adjust the door alignment.", assessmentUrgency: "High" });
+  assert.equal(price.available, false);
+  assert.match(price.unavailable_reason, /safety hazard/);
+});
+
+test("a repair reported as resolved cannot be quoted from a stale symptom", () => {
+  const price = matchPrice({
+    affected_item: "door", observed_problem: "door rubbing floor", dynamic_details: {},
+  }, catalog, { mode: "demo", description: "It worked loose two days ago, but works fine now.", recommendedWork: "Adjust the door alignment." });
+  assert.equal(price.available, false);
+});

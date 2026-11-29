@@ -31,8 +31,8 @@ async function listRecords<Schema extends z.ZodType>(ownerId: string, kind: Acco
   let skipped = 0;
   const pageSize = 250;
   while (true) {
-    const { data, error } = await client.from(recordTables[kind])
-      .select("id,data,revision")
+    const { data, count, error } = await client.from(recordTables[kind])
+      .select("id,data,revision", { count: "exact" })
       .eq("owner_id", ownerId)
       .is("deleted_at", null)
       .gt("id", lastId)
@@ -46,10 +46,13 @@ async function listRecords<Schema extends z.ZodType>(ownerId: string, kind: Acco
       if (record) records.push(record);
       else skipped++;
     }
-    if (data.length < pageSize) break;
+    // PostgREST can enforce a lower server-wide max-rows than this page size.
+    // A short page only completes the snapshot if the total for this cursor agrees.
+    if (count === data.length) break;
+    if (data.length === 0) return { records, skipped, complete: false };
     lastId = data[data.length - 1].id;
   }
-  return { records, skipped };
+  return { records, skipped, complete: true };
 }
 
 async function getRecord<Schema extends z.ZodType>(
@@ -74,7 +77,7 @@ export async function listAccountRecords(ownerId: string) {
   return {
     properties: properties.records.sort((a, b) => b.created_at.localeCompare(a.created_at)),
     requests: requests.records.sort((a, b) => b.created_at.localeCompare(a.created_at)),
-    complete: true,
+    complete: properties.complete && requests.complete,
     skipped,
   };
 }

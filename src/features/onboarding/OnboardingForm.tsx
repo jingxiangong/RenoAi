@@ -37,26 +37,31 @@ export function OnboardingForm({ isAddingProperty = false }: { isAddingProperty?
   const localStore = useLocalStore();
   const syncState = useSyncState();
   const router = useRouter();
-  const [existing, setExisting] = useState<Property>();
+  const [initialHome, setInitialHome] = useState<{ property?: ReturnType<typeof localStore.property> }>();
+  const [error, setError] = useState("");
   const [step, setStep] = useState<1 | 2>(1);
   const [homeType, setHomeType] = useState<Property["home_type"]>("HDB");
   const [area, setArea] = useState("");
 
   useEffect(() => {
-    if (isAddingProperty || syncState.loading || syncState.mode === "unavailable") return;
-    const property = localStore.selectedProperty();
-    if (!localStore.properties().some((item) => item.id === property.id)) return;
-    if (!property) return;
-    // eslint-disable-next-line react-hooks/set-state-in-effect -- Browser storage is read after hydration.
-    setExisting(property);
-    setHomeType(property.home_type);
-    setArea(property.address.address_line);
-  }, [isAddingProperty, localStore, syncState.loading, syncState.mode]);
+    if (initialHome || syncState.loading || syncState.mode === "unavailable") return;
+    const property = isAddingProperty ? undefined : localStore.property(localStore.selectedProperty().id);
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- Initialize editable form state from browser storage once.
+    setInitialHome({ property });
+    if (property) {
+      setHomeType(property.home_type);
+      setArea(property.address.address_line);
+    }
+  }, [initialHome, isAddingProperty, localStore, syncState.loading, syncState.mode]);
 
   function submit(e: React.FormEvent) {
     e.preventDefault();
     const propertyCount = localStore.properties().length;
-    const property = existing ?? (isAddingProperty ? undefined : localStore.property(localStore.selectedProperty().id));
+    const property = initialHome?.property;
+    if (!isAddingProperty && !property && propertyCount > 0) {
+      setError("A home was added in another tab. Reopen this page before editing it.");
+      return;
+    }
     const saved = localStore.saveProperty({
       id: property?.id || newId("property"),
       user_id: "user_local",
@@ -68,14 +73,15 @@ export function OnboardingForm({ isAddingProperty = false }: { isAddingProperty?
         ...(property?.address.unit_number ? { unit_number: property.address.unit_number } : {}),
       },
       created_at: property?.created_at || new Date().toISOString(),
-    });
+    }, property);
     if (saved) router.push("/home");
+    else setError("This home could not be saved. If it was edited elsewhere, reopen it before changing it again.");
   }
 
-  if (syncState.loading || syncState.mode === "unavailable") {
+  if (!initialHome || syncState.loading || syncState.mode === "unavailable") {
     return (
       <main className="onboarding-page">
-        <p role="status">{syncState.loading ? "Loading your homes…" : "Your homes are currently unavailable."}</p>
+        <p role="status">{syncState.mode === "unavailable" ? "Your homes are currently unavailable." : "Loading your homes…"}</p>
       </main>
     );
   }
@@ -112,7 +118,8 @@ export function OnboardingForm({ isAddingProperty = false }: { isAddingProperty?
                     required
                   />
                 </label>
-                <p>You can enter any location in Singapore.</p>
+                <p>Enter a neighborhood or town. Leave out unit numbers and full street addresses.</p>
+                {error && <p role="alert">{error}</p>}
               </div>
             </div>
             <button className="onboarding-continue" type="submit">Get Started</button>

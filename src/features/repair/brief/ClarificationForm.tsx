@@ -9,6 +9,7 @@ import { clarifyAnalysis } from "../processing/analysis-workflow";
 import { useRepairRequest } from "../use-repair-request";
 import { ProblemBriefCard } from "./ProblemBriefCard";
 import { RepairIntakeMessage } from "./RepairIntakeMessage";
+import { clarificationDraftKey, clearClarificationDraft } from "./clarification-draft";
 
 type DraftAnswers = { version: number; answers: Record<number, string>; index: number };
 
@@ -35,15 +36,17 @@ export function ClarificationForm({ requestId }: { requestId: string }) {
   const [questionIndex, setQuestionIndex] = useState(0);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-  const inFlight = useRef(false);
+  const inFlight = useRef<AbortController | null>(null);
   const dialogRef = useRef<HTMLDialogElement>(null);
   const questionRef = useRef<HTMLHeadingElement>(null);
   const questions = item?.analysis?.missing_questions;
   const currentQuestion = questions?.[questionIndex];
   const dialogVisible = Boolean(currentQuestion && item?.status === "collecting_info");
-  const draftKey = localStore.scope && `renoai.account.${localStore.scope}.clarification.${requestId}`;
+  const draftKey = clarificationDraftKey(localStore.scope, requestId);
   const briefVersion = item?.brief_version ?? 0;
   const questionCount = questions?.length ?? 0;
+
+  useEffect(() => () => inFlight.current?.abort(), []);
 
   useEffect(() => {
     if (!draftKey || !questionCount) return;
@@ -92,7 +95,7 @@ export function ClarificationForm({ requestId }: { requestId: string }) {
     );
   }
 
-  const { analysis: currentAnalysis, description, evidence } = item;
+  const { analysis: currentAnalysis, description } = item;
   const currentAnswer = answers[questionIndex] ?? "";
 
   function saveAnswerDraft(nextAnswers: Record<number, string>, nextIndex: number) {
@@ -111,25 +114,25 @@ export function ClarificationForm({ requestId }: { requestId: string }) {
 
   async function submitAnswers() {
     if (!questions || inFlight.current) return;
-    inFlight.current = true;
+    const controller = new AbortController();
+    inFlight.current = controller;
     setBusy(true);
     setError("");
     const newAnswers = questions.map((question, index) => ({ question, answer: (answers[index] ?? "").trim() }));
 
     try {
-      const next = await clarifyAnalysis(localStore, requestId, newAnswers);
-      if (draftKey) {
-        try { sessionStorage.removeItem(draftKey); } catch { /* The operation result is already saved. */ }
-      }
+      const next = await clarifyAnalysis(localStore, requestId, newAnswers, controller.signal);
+      if (controller.signal.aborted) return;
+      clearClarificationDraft(localStore.scope, requestId);
       if (next.destination === "clarify") {
         setAnswers({});
         setQuestionIndex(0);
       } else router.replace(`/repair/${requestId}/${next.destination}`);
     } catch (error) {
-      setError(error instanceof Error ? error.message : "We couldn't update the brief.");
+      if (!controller.signal.aborted) setError(error instanceof Error ? error.message : "We couldn't update the brief.");
     } finally {
-      setBusy(false);
-      inFlight.current = false;
+      if (!controller.signal.aborted) setBusy(false);
+      inFlight.current = null;
     }
   }
 
@@ -143,16 +146,21 @@ export function ClarificationForm({ requestId }: { requestId: string }) {
     void submitAnswers();
   }
 
+  function leaveQuestions() {
+    inFlight.current?.abort();
+    router.push("/requests");
+  }
+
   return (
     <main className="brief-shell analysis-review-page agent-flow-page clarification-page">
       <div className="clarification-background" aria-hidden="true">
-        <RepairIntakeMessage requestId={requestId} description={description} photos={evidence.photos} imageAlt="" />
-        <ProblemBriefCard variant="analysis" brief={currentAnalysis.problem_brief} photos={evidence.photos} />
+        <RepairIntakeMessage description={description} />
+        <ProblemBriefCard variant="analysis" brief={currentAnalysis.problem_brief} />
       </div>
 
       <dialog className="clarification-overlay" ref={dialogRef} aria-labelledby="clarification-question" onCancel={(event) => {
         event.preventDefault();
-        if (!inFlight.current) router.push("/requests");
+        leaveQuestions();
       }}>
         <form className="clarification-sheet" onSubmit={continueQuestion}>
           <div className="clarification-handle" aria-hidden />
@@ -176,7 +184,9 @@ export function ClarificationForm({ requestId }: { requestId: string }) {
           </section>
 
           <div className="clarification-actions">
-            {questionIndex > 0 && <button className="clarification-back" type="button" disabled={busy} onClick={() => showQuestion(questionIndex - 1)}><ArrowLeft size={17} /> Back</button>}
+            {busy
+              ? <button className="clarification-back" type="button" onClick={leaveQuestions}>Stop waiting</button>
+              : questionIndex > 0 && <button className="clarification-back" type="button" onClick={() => showQuestion(questionIndex - 1)}><ArrowLeft size={17} /> Back</button>}
             <button className="clarification-continue" type="submit" disabled={!currentAnswer.trim() || busy}>
               {busy ? "Updating..." : questionIndex === questions.length - 1 ? "Update brief" : "Continue"}
               {!busy && <ArrowRight size={17} />}

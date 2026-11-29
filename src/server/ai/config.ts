@@ -16,14 +16,15 @@ type LimitName =
   | "QWEN_SITE_DAILY_LIMIT"
   | "QWEN_ACCOUNT_CONCURRENT_LIMIT"
   | "QWEN_ACCOUNT_PER_MINUTE_LIMIT"
-  | "QWEN_BETA_CALL_LIMIT";
+  | "QWEN_BETA_CALL_LIMIT"
+  | "RENO_AI_STATUS_PER_MINUTE";
 
-function positiveLimit(name: LimitName, fallback: number) {
+function positiveLimit(name: LimitName, fallback: number, max = 2_147_483_647) {
   const configured = process.env[name]?.trim();
   if (!configured) return fallback;
   const value = Number(configured);
-  if (!Number.isInteger(value) || value < 1 || value > 2_147_483_647) {
-    throw new Error(`Invalid ${name}: expected a positive integer`);
+  if (!Number.isInteger(value) || value < 1 || value > max) {
+    throw new Error(`Invalid ${name}: expected an integer from 1 to ${max}`);
   }
   return value;
 }
@@ -36,4 +37,8 @@ export function qwenLimits() {
     p_account_per_minute_limit: positiveLimit("QWEN_ACCOUNT_PER_MINUTE_LIMIT", 3),
     p_beta_call_limit: positiveLimit("QWEN_BETA_CALL_LIMIT", 500),
   };
+}
+
+export function analysisStatusLimit() {
+  return positiveLimit("RENO_AI_STATUS_PER_MINUTE", 30, 120);
 }

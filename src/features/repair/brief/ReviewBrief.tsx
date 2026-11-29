@@ -10,6 +10,7 @@ import { useRepairRequest } from "../use-repair-request";
 import { confirmAnalysis } from "../processing/analysis-workflow";
 import { RepairIntakeMessage } from "./RepairIntakeMessage";
 import { ProblemBriefCard } from "./ProblemBriefCard";
+import { clearClarificationDraft } from "./clarification-draft";
 
 const editFields = [
   { field: "location", limit: MAX_BRIEF_FIELD_LENGTH, required: true },
@@ -99,6 +100,7 @@ export function ReviewBrief({ requestId }: { requestId: string }) {
     setError("");
     try {
       await confirmAnalysis(localStore, requestId);
+      clearClarificationDraft(localStore.scope, requestId);
       router.push(`/repair/${requestId}/processing`);
     } catch (error) {
       setError(error instanceof Error ? error.message : "Could not confirm this brief.");
@@ -109,7 +111,7 @@ export function ReviewBrief({ requestId }: { requestId: string }) {
 
   return (
     <main className="brief-shell analysis-review-page agent-flow-page" data-node-id="104:192">
-      <RepairIntakeMessage requestId={requestId} description={description} photos={evidence.photos} />
+      <RepairIntakeMessage description={description} />
       <ProblemBriefCard
         variant="analysis"
         brief={brief}

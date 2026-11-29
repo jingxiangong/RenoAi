@@ -14,7 +14,8 @@ export function AnalysisProgress({ requestId, mode }: { requestId: string; mode:
   const localStore = useLocalStore();
   const router = useRouter();
   const [item, , sync] = useRepairRequest(requestId);
-  const job = useRef<{ attempt: number; promise: ReturnType<typeof runAnalysis> } | null>(null);
+  const job = useRef<{ attempt: number; controller: AbortController; promise: ReturnType<typeof runAnalysis> } | null>(null);
+  const unmount = useRef<number | undefined>(undefined);
   const [attempt, setAttempt] = useState(0);
   const [operationError, setOperationError] = useState("");
   const hasRequest = Boolean(item);
@@ -22,13 +23,25 @@ export function AnalysisProgress({ requestId, mode }: { requestId: string; mode:
   const error = operationError || (!hasRequest && !sync.loading ? sync.error ?? "Request not found." : "");
 
   useEffect(() => {
+    window.clearTimeout(unmount.current);
+    return () => {
+      // Strict Mode remounts the effect immediately. Stop polling only once this view has gone away.
+      unmount.current = window.setTimeout(() => job.current?.controller.abort(), 0);
+    };
+  }, []);
+
+  useEffect(() => {
     if (!hasRequest || sync.loading) return;
     let active = true;
-    if (job.current?.attempt !== attempt) job.current = { attempt, promise: runAnalysis(localStore, requestId) };
-    void job.current.promise
+    if (job.current?.attempt !== attempt) {
+      const controller = new AbortController();
+      job.current = { attempt, controller, promise: runAnalysis(localStore, requestId, controller.signal) };
+    }
+    const { promise, controller } = job.current;
+    void promise
       .then(({ destination }) => { if (active) router.replace(`/repair/${requestId}/${destination}`); })
       .catch((reason: unknown) => {
-        if (active) setOperationError(reason instanceof Error ? reason.message : "Analysis could not be completed.");
+        if (active && !controller.signal.aborted) setOperationError(reason instanceof Error ? reason.message : "Analysis could not be completed.");
       });
 
     return () => { active = false; };
@@ -38,6 +51,11 @@ export function AnalysisProgress({ requestId, mode }: { requestId: string; mode:
   const backTo = isFinal ? `/repair/${requestId}/review` : "/requests";
   const heading = error ? "Analysis paused" : sync.loading ? "Loading your repair request" : isFinal ? "Preparing your repair plan" : "Preparing your repair brief";
 
+  function stopWaiting() {
+    job.current?.controller.abort();
+    router.replace("/requests");
+  }
+
   return (
     <main className="brief-shell ai-processing-shell">
       <header className="ai-detect-header">
@@ -46,15 +64,14 @@ export function AnalysisProgress({ requestId, mode }: { requestId: string; mode:
       </header>
       <section className="ai-processing-content" aria-live="polite">
         <div className="ai-detect-message">
-          {firstPhoto && <EvidencePhoto requestId={requestId} photo={firstPhoto} alt="Repair evidence" />}
           <p>{item?.description || "Preparing your repair request..."}</p>
         </div>
         <div className="ai-detect-card">
-          <div className="ai-detect-photo" aria-hidden>
-            {firstPhoto && <EvidencePhoto requestId={requestId} photo={firstPhoto} alt="" />}
-            {!error && <i className="ai-scan-line" />}
+          <div className="ai-detect-photo">
+            {firstPhoto && <EvidencePhoto requestId={requestId} photo={firstPhoto} alt="Repair evidence" />}
+            {!error && <i className="ai-scan-line" aria-hidden />}
           </div>
-          <p className="ai-processing-mode">{analysisSourceLabel(item?.analysis_source ?? item?.project?.source ?? mode)}</p>
+          <p className="ai-processing-mode">{analysisSourceLabel(item?.analysis_source ?? item?.project?.source ?? mode, item?.project?.assessment_method)}</p>
           <h1>{heading}</h1>
           {error ? (
             <div className="ai-processing-error" role="alert">
@@ -70,6 +87,10 @@ export function AnalysisProgress({ requestId, mode }: { requestId: string; mode:
           ) : (
             <>
               <div className="ai-progress-dots" aria-hidden><i /><i /><i /></div>
+              {hasRequest && !sync.loading && <div className="ai-processing-stop">
+                {mode === "live" && <p>A request already sent may finish after you leave.</p>}
+                <button className="secondary-btn" type="button" onClick={stopWaiting}>Stop waiting</button>
+              </div>}
             </>
           )}
         </div>

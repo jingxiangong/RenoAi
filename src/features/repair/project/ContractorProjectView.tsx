@@ -37,7 +37,7 @@ export function ContractorProjectView({ requestId }: { requestId: string }) {
         <div>
           <div className="eyebrow">Contractor project brief</div>
           <h1>{problem.location} · {problem.affected_item}</h1>
-          <p className="muted">{analysisSourceLabel(project.source)}</p>
+          <p className="muted">{analysisSourceLabel(project.source, project.assessment_method)}</p>
           <p className="muted">{property ? `${property.name} · ${property.home_type}` : "Home unavailable"}</p>
           <p className="muted contractor-reference">Reference {project.request_id}</p>
         </div>

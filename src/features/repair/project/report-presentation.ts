@@ -1,9 +1,9 @@
 import type { PriceResult } from "@/schemas/price-result.schema";
 import type { ProjectBrief } from "@/schemas/project-brief.schema";
 
-export function analysisSourceLabel(source: ProjectBrief["source"]) {
+export function analysisSourceLabel(source: ProjectBrief["source"], method?: ProjectBrief["assessment_method"]) {
   if (source === "demo") return "Demo assessment";
-  if (source === "live") return "Live AI assessment";
+  if (source === "live") return method === "safety_rule" ? "Live workflow · Safety guidance" : "Live AI assessment";
   return "Assessment source unavailable";
 }
 

@@ -31,6 +31,7 @@ export function MobileHeader({ user }: { user?: MobileAccountUser }) {
   const [open, setOpen] = useState(false);
   const [deleteError, setDeleteError] = useState("");
   const controlRef = useRef<HTMLDivElement>(null);
+  const triggerRef = useRef<HTMLButtonElement>(null);
 
   useEffect(() => {
     const sync = () => {
@@ -47,7 +48,11 @@ export function MobileHeader({ user }: { user?: MobileAccountUser }) {
       if (!controlRef.current?.contains(event.target as Node)) setOpen(false);
     };
     const closeWithEscape = (event: KeyboardEvent) => {
-      if (event.key === "Escape") setOpen(false);
+      if (event.key === "Escape" && controlRef.current?.contains(event.target as Node)) {
+        event.preventDefault();
+        setOpen(false);
+        triggerRef.current?.focus();
+      }
     };
     document.addEventListener("pointerdown", closeOutside);
     document.addEventListener("keydown", closeWithEscape);
@@ -60,6 +65,7 @@ export function MobileHeader({ user }: { user?: MobileAccountUser }) {
   function chooseProperty(item: Property) {
     localStore.selectProperty(item.id);
     setOpen(false);
+    triggerRef.current?.focus();
   }
 
   function deleteProperty(item: Property) {
@@ -76,6 +82,7 @@ export function MobileHeader({ user }: { user?: MobileAccountUser }) {
     <header className="brief-topbar">
       <div className="brief-property-control" ref={controlRef}>
         <button
+          ref={triggerRef}
           className="brief-property-pill"
           type="button"
           aria-expanded={open}
@@ -88,14 +95,14 @@ export function MobileHeader({ user }: { user?: MobileAccountUser }) {
         </button>
 
         {open && (
-          <div className="brief-property-menu" id="property-menu" role="menu">
-            <p className="brief-property-menu-label">Your properties</p>
+          <div className="brief-property-menu" id="property-menu" role="group" aria-labelledby="property-menu-label">
+            <p className="brief-property-menu-label" id="property-menu-label">Your properties</p>
             <div className="brief-property-options">
               {properties.map((item) => {
                 const selected = item.id === property?.id;
                 return (
                   <div className={cn("brief-property-option-row", selected && "selected")} key={item.id}>
-                    <button className="brief-property-option" type="button" role="menuitemradio" aria-checked={selected} onClick={() => chooseProperty(item)}>
+                    <button className="brief-property-option" type="button" aria-pressed={selected} onClick={() => chooseProperty(item)}>
                       <span className="brief-property-option-icon"><Home aria-hidden size={16} strokeWidth={1.8} /></span>
                       <span className="brief-property-option-copy">
                         <strong>{item.home_type} · {item.name}</strong>
@@ -106,7 +113,6 @@ export function MobileHeader({ user }: { user?: MobileAccountUser }) {
                     <button
                       className="brief-property-delete"
                       type="button"
-                      role="menuitem"
                       aria-label={`Delete ${item.home_type} · ${item.name}`}
                       title="Delete property"
                       onClick={() => deleteProperty(item)}
@@ -118,7 +124,7 @@ export function MobileHeader({ user }: { user?: MobileAccountUser }) {
               })}
             </div>
             {deleteError && <p className="brief-property-menu-label" role="alert">{deleteError}</p>}
-            <Link className="brief-add-property" href="/onboarding?mode=new" role="menuitem" onClick={() => setOpen(false)}>
+            <Link className="brief-add-property" href="/onboarding?mode=new" onClick={() => setOpen(false)}>
               <span><Plus aria-hidden size={17} strokeWidth={1.8} /></span>
               Add property
             </Link>

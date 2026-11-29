@@ -16,6 +16,7 @@ export const ProjectBriefSchema = z.object({
   request_id: z.string().min(1).max(128),
   status: z.literal("ready"),
   source: z.enum(["demo", "live"]).optional(),
+  assessment_method: z.literal("safety_rule").optional(),
   problem: ProblemBriefSchema,
   repair: RepairResultSchema,
   pricing: PriceResultSchema,

@@ -49,6 +49,7 @@ function Composer({ settings, initialDraft }: { settings: ComposerSettings; init
   const router = useRouter();
   const fileRef = useRef<HTMLInputElement>(null);
   const draftRef = useRef(initialDraft?.id);
+  const draftBase = useRef(initialDraft);
   const inFlight = useRef(false);
   const [description, setDescription] = useState(initialDraft?.description ?? "");
   const [category, setCategory] = useState(initialDraft?.category_hint);
@@ -94,6 +95,9 @@ function Composer({ settings, initialDraft }: { settings: ComposerSettings; init
       if (!scope) throw new Error("Sign in with Google to continue.");
       let current = localStore.request(id);
       if (wasDraft && current?.status !== "draft") throw new Error("This repair draft is unavailable.");
+      if (wasDraft && JSON.stringify(current) !== JSON.stringify(draftBase.current)) {
+        throw new Error("This repair draft changed elsewhere. Reopen the draft before editing it again.");
+      }
       const property = localStore.property(current?.property_id ?? localStore.selectedProperty().id);
       if (!property) throw new Error("Choose an available home before submitting a repair.");
       if (attachments.length > 0 && !canUpload) throw new Error("Photo uploads are unavailable. Remove the photos to continue with text.");
@@ -111,7 +115,9 @@ function Composer({ settings, initialDraft }: { settings: ComposerSettings; init
       if (attachments.length > 0) {
         if (!localStore.saveRequest({ ...repair, status: "draft" }, current)) throw new Error("The repair draft could not be saved. Try again.");
         draftRef.current = id;
+        draftBase.current = localStore.request(id);
         current = await localStore.flushRequest(id);
+        draftBase.current = current;
         photos = await prepareRepairEvidence(id, attachments, scope);
       }
 
@@ -186,6 +192,7 @@ function Composer({ settings, initialDraft }: { settings: ComposerSettings; init
             <Plus size={18} />
           </button>}
           <div className="composer-voice-action">
+            {!trimmedDescription && !listening && <span className="composer-listening-copy" id="repair-voice-privacy">Voice input may send audio to your browser’s speech service.</span>}
             {listening && <span className="composer-listening-copy" role="status">Listening…</span>}
             <button
               className={cn("composer-mic-btn", listening && "listening")}
@@ -193,6 +200,7 @@ function Composer({ settings, initialDraft }: { settings: ComposerSettings; init
               disabled={busy || sync.loading || !settings.analysisAvailable || !hasHome}
               onClick={handlePrimaryAction}
               aria-label={listening ? "Stop voice input" : trimmedDescription ? "Send repair description" : "Start voice input"}
+              aria-describedby={!trimmedDescription && !listening ? "repair-voice-privacy" : undefined}
             >
               {busy
                 ? <LoaderCircle className="spin" size={17} />

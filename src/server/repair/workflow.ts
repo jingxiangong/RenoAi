@@ -1,18 +1,18 @@
 import "server-only";
 
 import { createHash } from "node:crypto";
-import { ProblemAnalysisSchema, type ProblemBrief } from "@/schemas/problem-brief.schema";
+import { LiveProblemAnalysisSchema, type ProblemBrief } from "@/schemas/problem-brief.schema";
 import type { ProjectBrief } from "@/schemas/project-brief.schema";
 import { RepairRequestSchema, type RepairRequest } from "@/schemas/repair-request.schema";
-import { RepairResultSchema } from "@/schemas/repair-result.schema";
+import { LiveRepairResultSchema } from "@/schemas/repair-result.schema";
 import { getAccountProperty, getAccountRequest } from "@/server/account-data/repository";
 import type { authenticateAccount } from "@/server/account";
-import { getAnalysisAvailability, type AnalysisSource } from "@/server/ai/config";
+import { getAnalysisAvailability } from "@/server/ai/config";
 import { loadModelImages } from "@/server/ai/model-images";
 import { problemBriefSystemPrompt } from "@/server/ai/prompts/problem-brief";
 import { repairAgentSystemPrompt } from "@/server/ai/prompts/repair-agent";
-import { requestQwen } from "@/server/ai/qwen";
-import { claimRepairOperation, finishRepairOperation, type QwenStage, type QwenUsage } from "@/server/ai/qwen-quota";
+import { requestQwen, type QwenCallbacks } from "@/server/ai/qwen";
+import { beginQwenDispatch, claimRepairOperation, finishRepairOperation, type OperationOutcome, type ProviderReceipt, type QwenStage } from "@/server/ai/qwen-quota";
 import { RepairApiError } from "@/server/http/repair-error";
 import { estimatePrice } from "@/server/pricing/engine";
 import { createRenoPrivateSupabase, privateCloudConfigured } from "@/server/supabase";
@@ -28,7 +28,8 @@ import { checkLocalConfirmation, createLocalConfirmation } from "./local-confirm
 import { executeClaimedOperation } from "./operation";
 
 type Account = ReturnType<typeof authenticateAccount>;
-type UsageRecorder = (usage: QwenUsage) => void;
+type AnalysisMode = { source: "demo" } | { source: "live"; callbacks: QwenCallbacks };
+const demoMode: AnalysisMode = { source: "demo" };
 
 function briefForProvider({ request_id, property_id, ...problem }: ProblemBrief) {
   void request_id;
@@ -38,14 +39,13 @@ function briefForProvider({ request_id, property_id, ...problem }: ProblemBrief)
 
 async function createProblemAnalysis(
   input: ProblemAnalysisInput,
-  source: AnalysisSource,
+  mode: AnalysisMode,
   stage: "extract" | "clarify",
   images: string[] = [],
-  onUsage?: UsageRecorder,
 ) {
-  const analysis = source === "demo" ? demoAnalysis(input) : await requestQwen({
+  const analysis = mode.source === "demo" ? demoAnalysis(input) : await requestQwen({
     stage,
-    schema: ProblemAnalysisSchema,
+    schema: LiveProblemAnalysisSchema,
     system: stage === "clarify"
       ? `${problemBriefSystemPrompt}\nThis is the last clarification round. Keep unknown details as Unknown and return no questions.`
       : problemBriefSystemPrompt,
@@ -57,7 +57,7 @@ async function createProblemAnalysis(
       clarification_history: input.clarification_history,
     },
     images,
-    onUsage,
+    callbacks: mode.callbacks,
   });
 
   const problem_brief = {
@@ -73,32 +73,34 @@ async function createProblemAnalysis(
 }
 
 async function makeProject({
-  problem, description, source, evidence, confirmation, onUsage,
+  problem, description, mode, evidence, confirmation, clarificationAnswers,
 }: {
   problem: ProblemBrief;
   description: string;
-  source: AnalysisSource;
+  mode: AnalysisMode;
   evidence: ProjectBrief["evidence"];
   confirmation: ProjectBrief["user_confirmation"];
-  onUsage?: UsageRecorder;
+  clarificationAnswers?: readonly string[];
 }): Promise<ProjectBrief> {
-  const hazard = hazardAssessment(problemSafetyText(problem, description));
-  const repair = hazard ?? (source === "demo"
+  const { source } = mode;
+  const hazard = hazardAssessment(problemSafetyText(problem, description, clarificationAnswers));
+  const repair = hazard ?? (mode.source === "demo"
     ? demoRepair(problem, description)
     : await requestQwen({
         stage: "repair",
-        schema: RepairResultSchema,
+        schema: LiveRepairResultSchema,
         system: repairAgentSystemPrompt,
         input: briefForProvider(problem),
-        onUsage,
+        callbacks: mode.callbacks,
       }));
   const pricing = await estimatePrice(problem, {
-    mode: source, description, recommendedWork: repair.recommended_work,
+    mode: source, description, recommendedWork: repair.recommended_work, assessmentUrgency: repair.urgency,
   });
   return {
     request_id: problem.request_id,
     status: "ready",
     source,
+    ...(hazard ? { assessment_method: "safety_rule" as const } : {}),
     problem,
     repair,
     pricing,
@@ -136,17 +138,30 @@ async function cloudOperation(
   input: ExtractionInput | ClarificationInput | FinalAnalysisInput,
   account: Account,
   stage: QwenStage,
+  signal: AbortSignal,
 ) {
   const revision = revisionRequired(input.revision);
   if (input.local) throw new RepairApiError(400, "Use the saved repair to continue.");
+  assertClientWaiting(signal);
   const { ownerId, quotaId } = await account.getCloudIdentity();
+  const key = { ownerId, requestId: input.request_id, revision, stage };
+  const answers = "answers" in input ? input.answers : undefined;
+  const fingerprint = answers ? createHash("sha256").update(JSON.stringify(answers)).digest("hex") : "";
+  if (input.status_only) {
+    const outcome = await claimRepairOperation(key, {
+      quotaId, fingerprint, source: "demo", usesModel: false, startAllowed: false,
+      statusOnly: true, unavailableMessage: "No saved analysis is available for this revision.",
+    });
+    if (outcome.state === "claimed") throw new RepairApiError(503, "Analysis status is unavailable.");
+    return savedOutcome(outcome);
+  }
+
   const unavailable = () => new RepairApiError(503, "Saved repair data is temporarily unavailable.");
   const request = await getAccountRequest(ownerId, input.request_id).catch(() => { throw unavailable(); });
   if (!request) throw new RepairApiError(404, "This repair is no longer available.");
   const property = await getAccountProperty(ownerId, request.property_id).catch(() => { throw unavailable(); });
   if (!property) throw new RepairApiError(404, "The home for this repair no longer exists.");
 
-  const answers = "answers" in input ? input.answers : undefined;
   if (request.revision === revision && answers) {
     const questions = request.analysis?.missing_questions ?? [];
     if (answers.length !== questions.length || answers.some((answer, index) => answer.question !== questions[index])) {
@@ -154,22 +169,35 @@ async function cloudOperation(
     }
   }
 
-  const key = { ownerId, requestId: request.id, revision, stage };
+  assertClientWaiting(signal);
   const availability = getAnalysisAvailability();
   const source = request.analysis_source ?? availability.mode;
   const deterministicHazard = stage === "repair" && request.analysis &&
-    hazardAssessment(problemSafetyText(request.analysis.problem_brief, request.description));
+    hazardAssessment(problemSafetyText(request.analysis.problem_brief, request.description, clarificationAnswers(request)));
   const usesModel = source === "live" && !deterministicHazard;
   const startAllowed = !usesModel || (availability.mode === "live" && availability.available);
   const unavailableMessage = availability.paused
     ? "New model calls are paused."
     : "Live AI is unavailable. Check the server configuration before continuing.";
-  const fingerprint = answers ? createHash("sha256").update(JSON.stringify(answers)).digest("hex") : "";
+  let receipt: ProviderReceipt | undefined;
 
   const outcome = await executeClaimedOperation(
     () => claimRepairOperation(key, { quotaId, source, usesModel, fingerprint, startAllowed, unavailableMessage }),
     async (onUsage) => {
-      if (stage === "repair") return finalUpdate(request, source, onUsage);
+      assertClientWaiting(signal);
+      const mode: AnalysisMode = source === "demo" ? demoMode : {
+        source: "live",
+        callbacks: {
+          async beforeDispatch() {
+            assertClientWaiting(signal);
+            await beginQwenDispatch(key);
+            assertClientWaiting(signal);
+          },
+          onUsage,
+          onReceipt: (observed) => { receipt = observed; },
+        },
+      };
+      if (stage === "repair") return finalUpdate(request, mode);
 
       const images = source === "live" && stage === "extract"
         ? await loadModelImages(ownerId, request.id)
@@ -182,7 +210,7 @@ async function cloudOperation(
         existing_problem_brief: stage === "clarify" ? request.analysis?.problem_brief : undefined,
         clarification_history: answers,
         clarification: answers?.map(({ question, answer }) => `${question}: ${answer}`).join("\n"),
-      }, source, stage, images, onUsage);
+      }, mode, stage, images);
 
       return {
         status: analysis.is_complete ? "review" : "collecting_info",
@@ -193,40 +221,54 @@ async function cloudOperation(
         ...(answers ? { clarification_history: answers } : {}),
       };
     },
-    (result, usage) => finishRepairOperation(key, result, usage),
+    (result, usage) => finishRepairOperation(key, result, usage, receipt),
   );
 
+  return savedOutcome(outcome);
+}
+
+function savedOutcome(outcome: OperationOutcome) {
   return outcome.state === "complete"
     ? { state: "complete" as const, request: parseSavedRequest(outcome.request) }
     : outcome;
 }
 
-async function finalUpdate(request: RepairRequest, source: AnalysisSource, onUsage: UsageRecorder) {
+function assertClientWaiting(signal: AbortSignal) {
+  if (signal.aborted) throw new RepairApiError(409, "The analysis was stopped before dispatch.");
+}
+
+function clarificationAnswers(request: RepairRequest) {
+  return request.clarification_history?.map(({ answer }) => answer);
+}
+
+async function finalUpdate(request: RepairRequest, mode: AnalysisMode) {
   if (!request.analysis || !request.confirmation || request.confirmation.brief_version !== request.brief_version) {
     throw new RepairApiError(409, "Confirm the current brief before starting final analysis.");
   }
   const project = await makeProject({
     problem: request.analysis.problem_brief,
     description: request.description,
-    source,
+    mode,
     evidence: request.evidence,
     confirmation: request.confirmation,
-    onUsage,
+    clarificationAnswers: clarificationAnswers(request),
   });
-  return { status: "ready", analysis_stage: "complete", analysis_source: source, project };
+  return { status: "ready", analysis_stage: "complete", analysis_source: mode.source, project };
 }
 
-export async function extractRepair(input: ExtractionInput, account: Account) {
-  if (privateCloudConfigured()) return cloudOperation(input, account, "extract");
+export async function extractRepair(input: ExtractionInput, account: Account, signal: AbortSignal) {
+  if (privateCloudConfigured()) return cloudOperation(input, account, "extract", signal);
   localDemoOnly();
+  if (input.status_only) throw new RepairApiError(404, "Local Demo keeps its completed results on this device.");
   if (!input.local || input.revision) throw new RepairApiError(400, "The repair description is required.");
-  const analysis = await createProblemAnalysis({ request_id: input.request_id, ...input.local }, "demo", "extract");
+  const analysis = await createProblemAnalysis({ request_id: input.request_id, ...input.local }, demoMode, "extract");
   return { state: "local" as const, analysis };
 }
 
-export async function clarifyRepair(input: ClarificationInput, account: Account) {
-  if (privateCloudConfigured()) return cloudOperation(input, account, "clarify");
+export async function clarifyRepair(input: ClarificationInput, account: Account, signal: AbortSignal) {
+  if (privateCloudConfigured()) return cloudOperation(input, account, "clarify", signal);
   localDemoOnly();
+  if (input.status_only) throw new RepairApiError(404, "Local Demo keeps its completed results on this device.");
   if (!input.local || input.revision) throw new RepairApiError(400, "The current repair brief is required.");
   assertSameRequest(input.request_id, input.local.existing_problem_brief);
   const analysis = await createProblemAnalysis({
@@ -234,7 +276,7 @@ export async function clarifyRepair(input: ClarificationInput, account: Account)
     ...input.local,
     clarification_history: input.answers,
     clarification: input.answers.map(({ question, answer }) => `${question}: ${answer}`).join("\n"),
-  }, "demo", "clarify");
+  }, demoMode, "clarify");
   return { state: "local" as const, analysis };
 }
 
@@ -261,13 +303,17 @@ export async function confirmRepair(input: ConfirmationInput, account: Account) 
   return { state: "local" as const, confirmation };
 }
 
-export async function analyseRepair(input: FinalAnalysisInput, account: Account) {
-  if (privateCloudConfigured()) return cloudOperation(input, account, "repair");
+export async function analyseRepair(input: FinalAnalysisInput, account: Account, signal: AbortSignal) {
+  if (privateCloudConfigured()) return cloudOperation(input, account, "repair", signal);
   localDemoOnly();
+  if (input.status_only) throw new RepairApiError(404, "Local Demo keeps its completed results on this device.");
   if (!input.local || input.revision) throw new RepairApiError(400, "Confirm the current repair brief before continuing.");
-  const { problem, confirmation, description } = input.local;
+  const { problem, confirmation, description, clarification_answers } = input.local;
   assertSameRequest(input.request_id, problem);
   checkLocalConfirmation(account.scope, problem, confirmation);
-  const project = await makeProject({ problem, description, confirmation, source: "demo", evidence: { photos: [], videos: [] } });
+  const project = await makeProject({
+    problem, description, confirmation, mode: demoMode, evidence: { photos: [], videos: [] },
+    clarificationAnswers: clarification_answers,
+  });
   return { state: "local" as const, project };
 }

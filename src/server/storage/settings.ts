@@ -27,6 +27,10 @@ export function mediaReadTtlSeconds() {
   return integerSetting("RENO_MEDIA_READ_TTL_SECONDS", 600, 600);
 }
 
+export function mediaReadLinksPerMinute() {
+  return integerSetting("RENO_MEDIA_READ_LINKS_PER_MINUTE", 60, 10_000);
+}
+
 export function retentionDays() {
   return integerSetting("RENO_RETENTION_DAYS", 7, 365);
 }

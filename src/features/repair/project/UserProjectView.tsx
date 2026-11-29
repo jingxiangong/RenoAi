@@ -65,7 +65,7 @@ export function UserProjectView({ project, description, category, propertyName }
       </section>
 
       <section className="brief-section assessment-section">
-        <div className="brief-heading icon-heading"><Sparkles size={17} /><h2>{analysisSourceLabel(project.source)}</h2></div>
+        <div className="brief-heading icon-heading"><Sparkles size={17} /><h2>{analysisSourceLabel(project.source, project.assessment_method)}</h2></div>
         <div className="assessment-field"><small>Likely issue</small><strong>{project.repair.likely_issue}</strong></div>
         <div className="assessment-field"><small>Observed</small><div className="observations">{observations.map((observation) => <span key={observation}><CheckCircle2 size={13} />{observation}</span>)}</div></div>
         <div className="assessment-field urgency"><small>Urgency</small><strong><i className={project.repair.urgency.toLowerCase()} />{project.repair.urgency}</strong></div>

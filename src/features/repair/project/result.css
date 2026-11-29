@@ -54,8 +54,8 @@
 .evidence-gallery { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
 .evidence-photo-button { display: block; padding: 0; border: 0; border-radius: 10px; background: transparent; cursor: pointer; }
 .evidence-thumbnail { display: block; width: 100px; height: 84px; border-radius: 10px; object-fit: cover; background: #eeecea; }
-.evidence-retry { border: 1px solid #ddd8d2; color: #333; font-size: 12px; cursor: pointer; }
-.evidence-retry:disabled { cursor: default; }
+.evidence-retry { display: grid; place-items: center; height: auto; min-height: 84px; padding: 6px; border: 1px solid #ddd8d2; color: #333; font-size: 12px; overflow-wrap: anywhere; }
+.evidence-photo-button[aria-disabled="true"] { cursor: default; }
 .brief-location, .assessment-field, .estimate-note { overflow-wrap: anywhere; }
 .pricing-sources { font-size: 12px; line-height: 1.5; overflow-wrap: anywhere; }
 .pricing-sources ul { padding-left: 18px; }

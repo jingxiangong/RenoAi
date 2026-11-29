@@ -2,6 +2,7 @@ import "server-only";
 
 import { createHash, createHmac } from "node:crypto";
 import type { Session } from "next-auth";
+import { verifiedLegacyGoogleEmail } from "@/lib/legacy-google-email";
 import { cacheScopeForAccount, cacheScopeForEmail } from "./cache-scope";
 import { createRenoPrivateSupabase, privateCloudConfigured } from "./supabase";
 
@@ -15,8 +16,8 @@ export function accountForSession(session: Session | null) {
   const subject = session?.googleSubject;
   if (!subject) return null;
   const accountId = createHash("sha256").update("renoai-google-account:").update(subject).digest("hex");
-  const email = session.user?.email?.trim().toLowerCase() ?? "";
-  const legacyScope = session.googleEmailVerified && email ? cacheScopeForEmail(email) : null;
+  const legacyEmail = verifiedLegacyGoogleEmail(session.user?.email, session.googleEmailVerified);
+  const legacyScope = legacyEmail ? cacheScopeForEmail(legacyEmail) : null;
   const scope = cacheScopeForAccount(accountId);
   let identity: Promise<{ ownerId: string; quotaId: string }> | undefined;
 
@@ -24,7 +25,7 @@ export function accountForSession(session: Session | null) {
     if (!privateCloudConfigured()) throw new AccountAccessError(503, "Private cloud data is disabled.");
     // Keep existing storage paths and their physical owner key across Auth.js secret rotations.
     const secret = process.env.RENO_LEGACY_OWNER_SECRET?.trim() || process.env.AUTH_SECRET?.trim();
-    const legacyOwnerId = legacyScope && secret ? createHmac("sha256", secret).update(email).digest("hex") : null;
+    const legacyOwnerId = legacyEmail && secret ? createHmac("sha256", secret).update(legacyEmail).digest("hex") : null;
     const { data, error } = await createRenoPrivateSupabase().rpc("reno_resolve_account", {
       p_account_id: accountId,
       p_legacy_owner_id: legacyOwnerId,
@@ -37,16 +38,13 @@ export function accountForSession(session: Session | null) {
     return { ownerId: data.owner_id, quotaId: data.quota_id };
   }
 
-  return { accountId, email, scope, legacyScope, getCloudIdentity: () => identity ??= resolveCloudIdentity() };
+  return { accountId, scope, legacyScope, getCloudIdentity: () => identity ??= resolveCloudIdentity() };
 }
 
-export function authenticateAccount(
-  request: { auth: Session | null; headers: Headers },
-  { requireScope = true }: { requireScope?: boolean } = {},
-) {
+export function authenticateAccount(request: { auth: Session | null; headers: Headers }) {
   const account = accountForSession(request.auth);
   if (!account) throw new AccountAccessError(401, "Sign in with Google to continue.");
-  if (requireScope && request.headers.get("x-reno-cache-scope") !== account.scope) {
+  if (request.headers.get("x-reno-cache-scope") !== account.scope) {
     throw new AccountAccessError(409, "Your signed-in account changed. Reload this page before continuing.");
   }
   return account;

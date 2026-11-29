@@ -21,6 +21,8 @@ for (const description of [
   "The socket next to my bedroom door is sparking and smoking",
   "The bathroom socket got wet and now sparks.",
   "卧室门旁的插座冒火花和冒烟。",
+  "The bathroom plug point next to the door is wet.",
+  "The socket by the door smells of burning.",
 ]) {
   test(`demo puts electrical hazards before selected door category: ${description}`, () => {
     const analysis = demoAnalysis({ request_id: "request", property, description, category_hint: "Door / cabinet" });
@@ -44,6 +46,12 @@ test("the original report supplies hazard evidence even when the revised brief o
 test("a safety issue in the homeowner's revised goal still takes priority", () => {
   const problem = { ...brief("Bedroom door rubbing against the floor"), customer_goal: "Make the nearby wet power socket safe." };
   assert.equal(demoRepair(problem).urgency, "High");
+});
+
+test("the hazard guard retains a raw follow-up answer left out of the confirmed brief", () => {
+  const problem = brief("Bedroom door rubbing the floor");
+  const text = problemSafetyText(problem, "The door sticks", ["The plug point beside it is crackling."]);
+  assert.equal(hazardAssessment(text).urgency, "High");
 });
 
 test("an incomplete or negated door symptom receives an inspection instead of a low-urgency adjustment", () => {

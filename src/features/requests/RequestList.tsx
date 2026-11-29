@@ -5,8 +5,12 @@ import { Trash2 } from "lucide-react";
 import { useEffect, useState } from "react";
 import type { RepairRequest } from "@/features/account-data/store";
 import { useLocalStore, useSyncState } from "@/features/account-data/context";
+import { clearClarificationDraft } from "@/features/repair/brief/clarification-draft";
 import { EvidencePhoto } from "@/features/repair/project/EvidencePhoto";
 import { analysisSourceLabel, priceDisplay } from "@/features/repair/project/report-presentation";
+import type { Property } from "@/schemas/property.schema";
+
+type RequestEntry = { item: RepairRequest; property?: Property };
 
 function route(item: RepairRequest) {
   if (item.status === "draft") return `/home?draft=${encodeURIComponent(item.id)}`;
@@ -16,10 +20,8 @@ function route(item: RepairRequest) {
   return `/repair/${item.id}/clarify`;
 }
 
-function RequestCard({ item, onDelete }: { item: RepairRequest; onDelete: (item: RepairRequest) => void }) {
-  const localStore = useLocalStore();
+function RequestCard({ item, property, onDelete }: RequestEntry & { onDelete: (item: RepairRequest) => void }) {
   const brief = item.analysis?.problem_brief;
-  const property = localStore.property(item.property_id);
   const title = brief
     ? `${brief.location} ${brief.affected_item.toLowerCase()}`
     : item.category_hint || item.description.slice(0, 42) || "New repair";
@@ -30,9 +32,9 @@ function RequestCard({ item, onDelete }: { item: RepairRequest; onDelete: (item:
 
   return (
     <article className="requests-card">
-      <Link className="requests-card-link" href={route(item)}>
+      <Link className="requests-card-link" href={route(item)} prefetch={false}>
         {photo
-          ? <EvidencePhoto className="requests-card-photo" requestId={item.id} photo={photo} alt="Repair evidence" />
+          ? <EvidencePhoto className="requests-card-photo" requestId={item.id} photo={photo} alt="" deferUntilVisible />
           : <div className="requests-card-photo requests-card-photo-placeholder" aria-hidden />}
         <div className="requests-card-body">
           <div className="requests-card-heading">
@@ -43,7 +45,7 @@ function RequestCard({ item, onDelete }: { item: RepairRequest; onDelete: (item:
             {pricing
               ? <><span>{pricing.reason ? "Estimate unavailable" : pricing.range}</span>{duration && <span>{duration}</span>}</>
               : <span>{item.status.replaceAll("_", " ")}</span>}
-            {item.project && <span>{analysisSourceLabel(item.project.source)}</span>}
+            {item.project && <span>{analysisSourceLabel(item.project.source, item.project.assessment_method)}</span>}
           </div>
         </div>
       </Link>
@@ -63,9 +65,12 @@ function RequestCard({ item, onDelete }: { item: RepairRequest; onDelete: (item:
 export function RequestList() {
   const localStore = useLocalStore();
   const syncState = useSyncState();
-  const [items, setItems] = useState<RepairRequest[]>([]);
+  const [entries, setEntries] = useState<RequestEntry[]>([]);
   useEffect(() => {
-    const sync = () => setItems(localStore.requests());
+    const sync = () => {
+      const homes = new Map(localStore.properties().map((property) => [property.id, property]));
+      setEntries(localStore.requests().map((item) => ({ item, property: homes.get(item.property_id) })));
+    };
     sync();
     return localStore.subscribe(sync);
   }, [localStore]);
@@ -73,9 +78,9 @@ export function RequestList() {
   function deleteRequest(item: RepairRequest) {
     const title = item.analysis?.problem_brief.affected_item || item.category_hint || "this request";
     if (!window.confirm(`Delete ${title}? This cannot be undone.`)) return;
-    localStore.deleteRequest(item.id);
+    if (localStore.deleteRequest(item.id)) clearClarificationDraft(localStore.scope, item.id);
   }
 
-  if (!items.length) return <div className="requests-empty" role="status">{syncState.loading ? "Loading your repair briefs…" : syncState.error ?? "No saved repair briefs yet."}</div>;
-  return <div className="requests-list">{items.map((item) => <RequestCard item={item} key={item.id} onDelete={deleteRequest} />)}</div>;
+  if (!entries.length) return <div className="requests-empty" role="status">{syncState.loading ? "Loading your repair briefs…" : syncState.error ?? "No saved repair briefs yet."}</div>;
+  return <div className="requests-list">{entries.map((entry) => <RequestCard {...entry} key={entry.item.id} onDelete={deleteRequest} />)}</div>;
 }

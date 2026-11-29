@@ -1,9 +1,18 @@
+import { createHash } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
 
 const catalogFile = new URL("../data/pricing/beta-price-catalog.json", import.meta.url);
 const migrations = new URL("../supabase/migrations/", import.meta.url);
 const sqlString = (value) => `'${value.replaceAll("'", "''")}'`;
 const sqlArray = (values) => `array[${values.map(sqlString).join(", ")}]::text[]`;
+
+function catalogDigest(catalog) {
+  const canonical = JSON.stringify(catalog, (_key, value) => {
+    if (!value || typeof value !== "object" || Array.isArray(value)) return value;
+    return Object.fromEntries(Object.keys(value).sort().map((key) => [key, value[key]]));
+  });
+  return createHash("sha256").update(canonical).digest("hex");
+}
 
 export function renderPriceMigration(catalog) {
   const liveRows = catalog.rows.filter(({ live }) => live).map((row) => `(
@@ -15,6 +24,7 @@ export function renderPriceMigration(catalog) {
   )`).join(",\n  ");
 
   return `-- Generated from beta-price-catalog.json (${catalog.version}).
+-- Complete catalog SHA-256: ${catalogDigest(catalog)}
 -- Existing result snapshots and the historical catalog remain intact.
 revoke all on public.reno_price_knowledge from public, anon, authenticated;
 drop policy if exists "Public read access to RenoAI price knowledge" on public.reno_price_knowledge;

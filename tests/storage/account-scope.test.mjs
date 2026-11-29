@@ -334,3 +334,82 @@ test("legacy records never infer review evidence from the old result timestamp",
   assert.equal(newResult.project.source, "demo");
   assert.equal(RepairRequestSchema.safeParse({ ...newResult, brief_version: 3 }).success, false);
 });
+
+test("a confirmed remote deletion cannot be revived by a delayed save receipt", async (context) => {
+  mockBrowser(context);
+  const existing = repair("deleted-after-save", undefined, { revision: 6 });
+  const started = Promise.withResolvers();
+  const delayed = Promise.withResolvers();
+  let removed = false;
+  context.mock.method(globalThis, "fetch", async (_url, options) => {
+    if (!options.method) return cloud(removed ? [] : [existing]);
+    started.resolve(JSON.parse(options.body));
+    return delayed.promise;
+  });
+  const store = createLocalStore("first");
+  await store.syncFromCloud();
+  const previous = store.request(existing.id);
+  assert.equal(store.saveRequest({ ...previous, description: "User's retained edit" }, previous), true);
+  const operation = await started.promise;
+  const writing = store.flushRequest(existing.id);
+  removed = true;
+  await store.syncFromCloud(true);
+
+  assert.equal(store.request(existing.id), undefined);
+  assert.match(store.syncState().error, /record was deleted/);
+  delayed.resolve(acknowledge(operation, 7));
+  await assert.rejects(writing, /record was deleted/);
+  assert.equal(store.request(existing.id), undefined);
+
+  const reopened = createLocalStore("first");
+  await reopened.syncFromCloud();
+  assert.equal(reopened.request(existing.id), undefined);
+  assert.equal(reopened.syncState().pending, 1);
+});
+
+test("focus rechecks the account while the outbox is busy without reading all records again", async (context) => {
+  mockBrowser(context);
+  const existing = repair("updated", undefined, { revision: 3 });
+  const started = Promise.withResolvers();
+  const delayed = Promise.withResolvers();
+  const fetch = context.mock.method(globalThis, "fetch", async (_url, options) => {
+    if (options.method === "HEAD") return response(null, 409);
+    if (!options.method) return cloud([existing]);
+    started.resolve(JSON.parse(options.body));
+    return delayed.promise;
+  });
+  const store = createLocalStore("first");
+  await store.syncFromCloud();
+  const previous = store.request(existing.id);
+  store.saveRequest({ ...previous, description: "Pending edit" }, previous);
+  const operation = await started.promise;
+  await store.syncOnFocus();
+
+  assert.equal(store.syncState().staleAccount, true);
+  assert.equal(store.request(existing.id), undefined);
+  assert.deepEqual(fetch.mock.calls.map(({ arguments: [, init] }) => init.method), [undefined, "POST", "HEAD"]);
+  delayed.resolve(acknowledge(operation, 4));
+});
+
+test("an open home editor cannot overwrite a newer optimistic home edit from another tab", async (context) => {
+  mockBrowser(context);
+  const firstPost = Promise.withResolvers();
+  const delayed = Promise.withResolvers();
+  context.mock.method(globalThis, "fetch", async (_url, options) => {
+    if (!options.method) return cloud([]);
+    firstPost.resolve(JSON.parse(options.body));
+    return delayed.promise;
+  });
+  const first = createLocalStore("first");
+  const second = createLocalStore("first");
+  await first.syncFromCloud();
+  await second.syncFromCloud();
+  const firstCopy = first.property(home.id);
+  const secondCopy = second.property(home.id);
+  assert.equal(first.saveProperty({ ...firstCopy, name: "Updated by first tab" }, firstCopy), true);
+  const operation = await firstPost.promise;
+  assert.equal(second.property(home.id).revision, secondCopy.revision);
+  assert.equal(second.saveProperty({ ...secondCopy, name: "Stale second tab" }, secondCopy), false);
+  assert.equal(second.property(home.id).name, "Updated by first tab");
+  delayed.resolve(acknowledge(operation, 2));
+});

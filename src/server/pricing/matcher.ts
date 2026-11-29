@@ -1,5 +1,6 @@
 import type { PriceResult } from "@/schemas/price-result.schema";
 import type { ProblemBrief } from "@/schemas/problem-brief.schema";
+import type { RepairResult } from "@/schemas/repair-result.schema";
 
 type WorkGoal = NonNullable<PriceResult["work_goal"]>;
 type CatalogRow = {
@@ -26,17 +27,27 @@ type CatalogRow = {
 };
 
 export type PriceCatalog = { version: string; rows: CatalogRow[] };
-export type EstimateOptions = { mode: "demo" | "live"; recommendedWork: string; description?: string };
+export type EstimateOptions = {
+  mode: "demo" | "live";
+  recommendedWork: string;
+  description?: string;
+  assessmentUrgency?: RepairResult["urgency"];
+};
 
 const failurePhrases = /\b(?:(?:will not|does not|cannot|won t|doesn t|can t) close|no longer closes?|(?:is )?not working|(?:is )?not cooling|not cold|no longer working)\b/g;
 const unresolvedNegation = /\b(?:not|no|never|cannot|without|none)\b/;
 
-const quantityWords = "(?:[2-9]|[1-9][0-9]+|two|three|four|five|six|seven|eight|nine|ten|both|several|multiple|many|all|various)";
-const units = "(?:doors?|hinges?|pipes?|taps?|faucets?|fixtures?|lights?|downlights?|aircons?|air conditioners?|ac units?|indoor units?|units?|leaks?|points?)";
-const multipleUnits = new RegExp(`\\b${quantityWords} (?:x |of the )?${units}\\b`);
+const multipleCount = "(?:0|[2-9]|[1-9][0-9]+)";
+const quantityWords = `(?:${multipleCount}|two|three|four|five|six|seven|eight|nine|ten|both|several|multiple|many|all|various)`;
+const units = "(?:items?|doors?|hinges?|pipes?|taps?|faucets?|fixtures?|lights?|downlights?|aircons?|air conditioners?|ac units?|indoor units?|units?|leaks?|points?)";
+const quantityModifiers = "(?:(?:existing|standard|recessed|indoor|ceiling|bedroom|identical|faulty|broken) ){0,2}";
+const multipleUnits = new RegExp(`\\b(?:${quantityWords} (?:x |of the )?|${multipleCount} ?x ?)${quantityModifiers}${units}\\b`);
+const quantityKey = new RegExp(`^(?:qty|quantity|count|(?:affected )?${units} (?:count|quantity)|(?:number|count) of (?:affected )?${units})$`);
+const singleUnitValue = new RegExp(`^(?:1|one|single)(?: ${units})?$`);
 const pluralUnits = /\b(?:doors|taps|faucets|downlights|light fixtures|ceiling lights|aircons|air conditioners|ac units|indoor units|water pipes|pipe leaks)\b/;
 const unrelatedWork = /\b(?:also need|as well as|additional job|separate job|downlight and (?:the )?ceiling light|ceiling light and (?:the )?downlight|install (?:an? )?(?:additional|new) (?:door frame|frame|light point|circuit)|rebuild (?:the )?(?:door )?frame|drill (?:new )?holes? in (?:the )?frame)\b/;
 const unclearQuantity = /\b(?:unknown quantity|quantity unknown|not sure how many|several places|various rooms|different rooms)\b/;
+const resolvedIssue = /\b(?:works? (?:fine|normally) now|(?:now|currently) work(?:s|ing)? (?:fine|normally)|already (?:fixed|resolved)|(?:problem|issue) (?:has been|is) resolved)\b/;
 const unsafeScope = /\b(?:sparks?|sparking|smoke|smoking|burning smell|burnt|electric shock|live wires?|exposed wires?|gas leak|flooding|burst pipe|load bearing|structural|bulging wall|sagging ceiling|widening cracks?|spalling|exposed rebar)\b|冒火花|冒烟|起火|触电|煤气泄漏|结构裂缝/;
 const inaccessibleScope = /\b(?:concealed|hidden|(?:in|inside|within|behind) (?:a |the )?walls?|behind (?:the )?tiles|under (?:the )?floor|in slab|underground)\b/;
 const taskGroups = [
@@ -57,6 +68,7 @@ const goalWords: Record<WorkGoal, RegExp> = {
 
 function normalize(text: string | undefined) {
   return (text ?? "")
+    .normalize("NFKC")
     .toLowerCase()
     .replace(/[’‘]/g, "'")
     .replace(/\bwon't\b/g, "will not")
@@ -117,20 +129,26 @@ export function matchPrice(brief: ProblemBrief, catalog: PriceCatalog, options: 
   const condition = normalize(brief.condition);
   const goal = normalize(brief.customer_goal);
   const original = normalize(options.description);
-  const details = Object.entries(brief.dynamic_details)
+  const briefDetails = Object.entries(brief.dynamic_details);
+  const details = briefDetails
     .filter(([key, value]) => typeof value === "string" && key !== "selected_issue_type" && key !== "issue_type_source")
     .map(([, value]) => normalize(String(value)));
   const context = [item, symptom, condition, goal, normalize(brief.location), original, ...details].filter(Boolean).join(" ");
   const evidence = [symptom, condition, original, ...details];
-  if (unsafeScope.test(context)) return unavailable(version, "Potential safety hazard or structural issue requires on-site assessment.");
+  if (options.assessmentUrgency === "High" || unsafeScope.test(context)) {
+    return unavailable(version, "Potential safety hazard or structural issue requires on-site assessment.");
+  }
   if (inaccessibleScope.test(context)) return unavailable(version, "Concealed or inaccessible work requires an inspection.");
-  if (multipleUnits.test(context) || pluralUnits.test(context) || unclearQuantity.test(context)) {
+  const nonspecificQuantity = briefDetails.some(([key, value]) => quantityKey.test(normalize(key))
+    && !singleUnitValue.test(normalize(String(value))));
+  if (nonspecificQuantity || multipleUnits.test(context) || pluralUnits.test(context) || unclearQuantity.test(context)) {
     return unavailable(version, "The scope includes several items or does not establish a single pricing unit.");
   }
   if (taskGroups.filter((pattern) => pattern.test(context)).length > 1 || unrelatedWork.test(context)) {
     return unavailable(version, "The request may include multiple jobs.");
   }
-  if ([symptom, condition, goal, original, ...details].some((text) => unresolvedNegation.test(text.replace(failurePhrases, "")))) {
+  if ([symptom, condition, goal, original, ...details].some((text) => resolvedIssue.test(text)
+    || unresolvedNegation.test(text.replace(failurePhrases, "")))) {
     return unavailable(version, "Negative or unclear wording prevents a reliable match.");
   }
 

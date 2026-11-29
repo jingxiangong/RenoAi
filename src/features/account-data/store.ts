@@ -68,6 +68,8 @@ const CloudSnapshotSchema = z.discriminatedUnion("mode", [
 ]);
 
 const ACCOUNT_API_TIMEOUT_MS = 15_000;
+const ACCOUNT_REFRESH_INTERVAL_MS = 30_000;
+const REMOVED_RECORD_MESSAGE = "This record was deleted. Pending changes were kept on this device.";
 
 const mutationIdentity = (change: { kind: RecordKind; id: string }) => `${change.kind}:${change.id}`;
 
@@ -99,7 +101,7 @@ function reconcile<T extends { id: string; revision: number }>(
   }), ...retained];
 }
 
-function sameRequest(first: RepairRequest, second: RepairRequest) {
+function sameRecord(first: RepairRequest | VersionedProperty, second: RepairRequest | VersionedProperty) {
   return JSON.stringify(first) === JSON.stringify(second);
 }
 
@@ -109,6 +111,8 @@ export function createLocalStore(scope: string | null, verifiedLegacyScope?: str
   const selectedPropertyKey = `${prefix}.selected-property`;
   const writes = new Map<string, Promise<void>>();
   let cloudSync: Promise<void> | undefined;
+  let sessionCheck: Promise<void> | undefined;
+  let lastCloudCheck = 0;
   let mode: SyncState["mode"] = scope ? "loading" : "unavailable";
   let error: string | null = null;
   let skipped = 0;
@@ -262,6 +266,18 @@ export function createLocalStore(scope: string | null, verifiedLegacyScope?: str
     state.pending = [];
   }
 
+  function keepRemovedRecord(state: DiskState, item: { kind: RecordKind; id: string; revision: number }) {
+    const key = mutationIdentity(item);
+    if (!state.removed.some((existing) => mutationIdentity(existing) === key)) state.removed.push(item);
+    state.pending = state.pending.filter((change) => {
+      if (mutationIdentity(change) !== key) return true;
+      if (!change.data) return false;
+      change.removedElsewhere = true;
+      change.error = REMOVED_RECORD_MESSAGE;
+      return true;
+    });
+  }
+
   function handleFailedWrite(operation: PendingMutation, message: string, status?: string) {
     const state = readState();
     const current = state.pending.find((item) => item.mutationId === operation.mutationId);
@@ -272,9 +288,9 @@ export function createLocalStore(scope: string | null, verifiedLegacyScope?: str
     } else {
       current.error = message;
       if (status === "deleted") {
-        for (const item of state.pending) {
-          if (mutationIdentity(item) === mutationIdentity(current)) item.removedElsewhere = true;
-        }
+        keepRemovedRecord(state, { kind: current.kind, id: current.id, revision: current.baseRevision });
+        if (current.kind === "request") state.requests = state.requests.filter(({ id }) => id !== current.id);
+        else state.properties = state.properties.filter(({ id }) => id !== current.id);
       }
     }
     persist(state);
@@ -283,7 +299,7 @@ export function createLocalStore(scope: string | null, verifiedLegacyScope?: str
   function acceptMutation(operation: PendingMutation, revision: number, result: unknown) {
     const state = readState();
     const index = state.pending.findIndex(({ mutationId }) => mutationId === operation.mutationId);
-    if (index < 0) return;
+    if (index < 0 || state.pending[index].removedElsewhere) return;
     const key = mutationIdentity(operation);
     const next = state.pending.slice(index + 1).find((item) => mutationIdentity(item) === key);
     if (operation.kind === "property") {
@@ -371,6 +387,16 @@ export function createLocalStore(scope: string | null, verifiedLegacyScope?: str
     return Promise.all([...new Set(readState().pending.map(mutationIdentity))].map(flush));
   }
 
+  function recordMissingFromSnapshot(
+    state: DiskState, before: DiskState, kind: RecordKind, retained: { id: string; revision: number }[],
+  ) {
+    const seen = new Set(retained.map(({ id }) => id));
+    const records = kind === "property" ? before.properties : before.requests;
+    for (const { id, revision } of records) {
+      if (revision > 0 && !seen.has(id)) keepRemovedRecord(state, { kind, id, revision });
+    }
+  }
+
   function syncFromCloud(reload = false) {
     if (cloudSync) return cloudSync;
     if (!scope || (!reload && (mode === "cloud" || mode === "local"))) return Promise.resolve();
@@ -398,6 +424,7 @@ export function createLocalStore(scope: string | null, verifiedLegacyScope?: str
         error = null;
         if (snapshot.mode === "local" && state.cloudBacked) throw new Error("Private cloud data is disabled. Pending changes were kept on this device.");
         mode = snapshot.mode;
+        lastCloudCheck = Date.now();
         if (snapshot.mode === "cloud") {
           state.cloudBacked = true;
           const propertyList = parseList(VersionedPropertySchema, snapshot.properties);
@@ -409,12 +436,17 @@ export function createLocalStore(scope: string | null, verifiedLegacyScope?: str
             .filter(({ id }) => !deleted.has(`property:${id}`));
           state.requests = reconcile(before.requests, state.requests, requestList, complete)
             .filter(({ id }) => !deleted.has(`request:${id}`));
+          if (!snapshot.complete) error = "Some saved records could not be loaded. Try again.";
+          if (complete && before.cloudBacked) {
+            recordMissingFromSnapshot(state, before, "property", state.properties);
+            recordMissingFromSnapshot(state, before, "request", state.requests);
+          }
         } else {
           settleLocally(state);
           adoptLegacyDemo(state);
         }
         persist(state);
-        if (mode === "cloud") await flushAll();
+        if (mode === "cloud") void flushAll();
       })
       .catch((reason: unknown) => {
         mode = "unavailable";
@@ -423,6 +455,22 @@ export function createLocalStore(scope: string | null, verifiedLegacyScope?: str
       })
       .finally(() => { cloudSync = undefined; });
     return cloudSync;
+  }
+
+  function syncOnFocus() {
+    if (!scope || sessionCheck || invalidScope) return sessionCheck;
+    if (Date.now() - lastCloudCheck >= ACCOUNT_REFRESH_INTERVAL_MS && !cloudSync) return syncFromCloud(true);
+    sessionCheck = fetch("/api/data", {
+      method: "HEAD",
+      headers: { "x-reno-cache-scope": scope },
+      cache: "no-store",
+      signal: AbortSignal.timeout(ACCOUNT_API_TIMEOUT_MS),
+    }).then((response) => {
+      if (response.status === 401 || response.status === 409) markAccountChanged();
+    }).catch(() => {
+      // The next full account refresh exposes connectivity failures and offers a retry.
+    }).finally(() => { sessionCheck = undefined; });
+    return sessionCheck;
   }
 
   function selectedProperty() {
@@ -442,7 +490,7 @@ export function createLocalStore(scope: string | null, verifiedLegacyScope?: str
 
   function saveRequest(input: RepairRequestInput, expected?: RepairRequest) {
     const previous = request(input.id);
-    if (expected && (!previous || !sameRequest(previous, expected))) return false;
+    if (expected && (!previous || !sameRecord(previous, expected))) return false;
     if ((!previous && input.revision) ||
         (previous && (previous.property_id !== input.property_id ||
         (input.revision !== undefined && previous.revision !== input.revision)))) return false;
@@ -473,8 +521,9 @@ export function createLocalStore(scope: string | null, verifiedLegacyScope?: str
     property,
     requests,
     request,
-    saveProperty(input: Property) {
+    saveProperty(input: Property, expected?: VersionedProperty) {
       const previous = property(input.id);
+      if (expected && (!previous || !sameRecord(previous, expected))) return false;
       const parsed = VersionedPropertySchema.safeParse({ ...input, revision: previous?.revision ?? 0 });
       if (!parsed.success) {
         error = "Check the home details before saving.";
@@ -522,13 +571,17 @@ export function createLocalStore(scope: string | null, verifiedLegacyScope?: str
       const current = state.requests.find(({ id }) => id === record.id);
       if (!current || record.property_id !== current.property_id || record.revision < current.revision ||
           state.pending.some((item) => item.kind === "request" && item.id === record.id)) return false;
-      if (record.revision === current.revision) return sameRequest(current, record);
+      if (record.revision === current.revision) return sameRecord(current, record);
       state.requests = upsert(state.requests, record);
       return persist(state);
     },
     syncFromCloud,
+    syncOnFocus,
     syncState,
-    retrySync: () => syncFromCloud(true),
+    async retrySync() {
+      await syncFromCloud(true);
+      if (mode === "cloud") await flushAll();
+    },
     subscribe(listener: () => void) {
       function onStorage(event: StorageEvent) {
         if (event.key === diskKey || event.key === selectedPropertyKey) listener();

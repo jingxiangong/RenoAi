@@ -18,6 +18,8 @@ if (!supabaseURL || new URL(supabaseURL).hostname !== "127.0.0.1" || !serviceKey
 const secret = randomBytes(32).toString("hex");
 const browserCookieName = "authjs.session-token";
 const nextBin = new URL("../../node_modules/next/dist/bin/next", import.meta.url).pathname;
+const localDatabase = createClient(supabaseURL, serviceKey, { auth: { persistSession: false, autoRefreshToken: false } });
+const processes = new Map();
 const description = "My bedroom door rubs against the floor and will not close properly.";
 const project = {
   likely_issue: "Door alignment", urgency: "Low", recommended_work: "Adjust the existing bedroom door alignment.",
@@ -52,22 +54,34 @@ async function startApp(t, baseProviderURL, options = {}) {
       ...process.env,
       AUTH_SECRET: secret, AUTH_URL: origin, NEXT_TELEMETRY_DISABLED: "1",
       AI_DEMO_MODE: "false", AI_PAUSED: "false", QWEN_API_KEY: "isolated-qwen-stub", QWEN_BASE_URL: baseProviderURL,
-      QWEN_REPAIR_MODEL: "repair-fixture", QWEN_MODEL: "extraction-fixture",
+      QWEN_REPAIR_MODEL: "repair-fixture", QWEN_MODEL: "",
       QWEN_ACCOUNT_DAILY_LIMIT: "2", QWEN_SITE_DAILY_LIMIT: "1000", QWEN_BETA_CALL_LIMIT: "1000",
-      QWEN_ACCOUNT_CONCURRENT_LIMIT: "1", QWEN_ACCOUNT_PER_MINUTE_LIMIT: "3",
+      QWEN_ACCOUNT_CONCURRENT_LIMIT: "1", QWEN_ACCOUNT_PER_MINUTE_LIMIT: "3", RENO_AI_STATUS_PER_MINUTE: "4",
       ...options,
     },
     stdio: ["ignore", "pipe", "pipe"],
   });
   child.stdout.on("data", (data) => processLog.push(String(data)));
   child.stderr.on("data", (data) => processLog.push(String(data)));
-  t.after(() => { child.kill(); });
+  processes.set(origin, child);
+  t.after(() => stopApp(origin));
   for (let attempt = 0; attempt < 100; attempt++) {
     if (child.exitCode !== null) break;
     if (await fetch(`${origin}/login`).then((response) => response.ok).catch(() => false)) return origin;
     await delay(200);
   }
   throw new Error(`Next test server failed to start. ${processLog.join("").slice(-1800)}`);
+}
+
+async function stopApp(origin) {
+  const child = processes.get(origin);
+  if (!child) return;
+  processes.delete(origin);
+  if (child.exitCode !== null || child.signalCode !== null) return;
+  await new Promise((resolve) => {
+    child.once("exit", resolve);
+    child.kill();
+  });
 }
 
 function sha256(value) {
@@ -86,9 +100,10 @@ async function account() {
   };
 }
 
-async function api(origin, identity, path, data, method = "POST") {
+async function api(origin, identity, path, data, method = "POST", signal) {
   const response = await fetch(`${origin}/api/${path}`, {
     method,
+    signal,
     headers: {
       "content-type": "application/json",
       ...(identity ? { cookie: identity.cookie, "x-reno-cache-scope": identity.scope } : {}),
@@ -149,17 +164,17 @@ async function waitForCalls(calls, count) {
   assert.equal(calls.length, count);
 }
 
-test("Next and Supabase enforce live operation reuse and fail closed before calling the Qwen stub", { timeout: 60_000 }, async (t) => {
+test("Next and Supabase enforce live operation reuse and fail closed before calling the Qwen stub", { timeout: 95_000 }, async (t) => {
   const calls = [];
   const provider = createServer(async (request, response) => {
     try {
       const chunks = [];
       for await (const chunk of request) chunks.push(chunk);
       const payload = JSON.parse(Buffer.concat(chunks).toString());
-      const entry = { model: payload.model, input: payload.messages.at(-1).content, complete: null, disconnect: null };
+      const entry = { model: payload.model, thinking: payload.enable_thinking, input: payload.messages.at(-1).content, complete: null };
       const resume = new Promise((resolve) => {
         entry.complete = () => resolve(true);
-        entry.disconnect = () => resolve(false);
+        response.once("close", () => resolve(false));
       });
       calls.push(entry);
       if (!await resume) {
@@ -169,7 +184,7 @@ test("Next and Supabase enforce live operation reuse and fail closed before call
       const result = payload.model === "repair-fixture" ? project : problemEnvelope();
       response.writeHead(200, { "content-type": "application/json" });
       response.end(JSON.stringify({
-        choices: [{ message: { content: JSON.stringify(result) } }],
+        choices: [{ message: { content: JSON.stringify(result) }, finish_reason: "stop" }],
         usage: { prompt_tokens: 12, completion_tokens: 8, total_tokens: 20 },
       }));
     } catch {
@@ -179,7 +194,7 @@ test("Next and Supabase enforce live operation reuse and fail closed before call
   await new Promise((resolve) => provider.listen(0, "127.0.0.1", resolve));
   t.after(() => { provider.closeAllConnections(); provider.close(); });
   const providerURL = `http://127.0.0.1:${provider.address().port}/v1`;
-  const app = await startApp(t, providerURL);
+  let app = await startApp(t, providerURL);
   const first = await account();
   const second = await account();
   const home = await createHome(app, first);
@@ -200,6 +215,8 @@ test("Next and Supabase enforce live operation reuse and fail closed before call
 
   const extracting = api(app, first, "problem-brief", operation);
   await waitForCalls(calls, 1);
+  assert.equal(calls[0].model, "qwen3.7-flash");
+  assert.equal(calls[0].thinking, false);
   const providerImages = calls[0].input.slice(1).map(({ image_url }) => image_url.url);
   assert.equal(providerImages.length, 2);
   for (const image of providerImages) {
@@ -209,6 +226,7 @@ test("Next and Supabase enforce live operation reuse and fail closed before call
     assert.equal(decoded.width, 1280);
     assert.equal(decoded.height, 800);
   }
+  assert.equal((await api(app, first, "problem-brief", { ...operation, status_only: true })).status, 202);
   assert.equal((await api(app, first, "problem-brief", operation)).status, 202);
   assert.equal((await api(app, first, "problem-brief", otherOperation)).status, 429);
   assert.equal(calls.length, 1);
@@ -219,6 +237,10 @@ test("Next and Supabase enforce live operation reuse and fail closed before call
   assert.equal(extraction.body.request.property_id, home);
   assert.deepEqual(extraction.body.request.evidence.photos.map(({ storage_path }) => storage_path), photos.map(({ storage_path }) => storage_path));
   assert.equal((await api(app, first, "problem-brief", operation)).status, 200);
+  assert.equal((await api(app, first, "problem-brief", { ...otherOperation, status_only: true })).status, 404);
+  const limitedStatus = await api(app, first, "problem-brief", operation);
+  assert.equal(limitedStatus.status, 429);
+  assert.match(limitedStatus.body.error, /status is being checked too often/);
   assert.equal(calls.length, 1);
 
   const confirmation = await api(app, first, "confirm", { request_id: initial.id, revision: extraction.body.request.revision });
@@ -244,13 +266,16 @@ test("Next and Supabase enforce live operation reuse and fail closed before call
   assert.equal(calls.length, 2);
 
   const uncertainOperation = { request_id: uncertain.id, revision: uncertain.revision };
-  const disappearing = api(app, second, "problem-brief", uncertainOperation);
+  const startedAt = Date.now();
+  const hanging = api(app, second, "problem-brief", uncertainOperation);
   await waitForCalls(calls, 3);
-  calls[2].disconnect();
-  const unknown = await disappearing;
+  const unknown = await hanging;
+  assert.ok(Date.now() - startedAt >= 29_000, "The production provider timeout was not exercised.");
   assert.equal(unknown.status, 502, JSON.stringify(unknown.body));
   assert.match(unknown.body.error, /outcome is unknown/);
-  const replay = await api(app, second, "problem-brief", uncertainOperation);
+  await stopApp(app);
+  app = await startApp(t, providerURL);
+  const replay = await api(app, second, "problem-brief", { ...uncertainOperation, status_only: true });
   assert.equal(replay.status, 502, JSON.stringify(replay.body));
   assert.match(replay.body.error, /outcome is unknown/);
   assert.equal(calls.length, 3);
@@ -260,8 +285,10 @@ test("Next and Supabase enforce live operation reuse and fail closed before call
   const paused = await api(pausedApp, second, "problem-brief", { request_id: fresh.id, revision: fresh.revision });
   assert.equal(paused.status, 503, JSON.stringify(paused.body));
   assert.match(paused.body.error, /paused/);
+  await stopApp(pausedApp);
   const disconnectedApp = await startApp(t, providerURL, { SUPABASE_SERVICE_ROLE_KEY: "" });
   assert.equal((await api(disconnectedApp, second, "problem-brief", uncertainOperation)).status, 503);
+  await stopApp(disconnectedApp);
 
   const pendingUpload = await save(app, second, "request", { ...newRepair(otherHome), status: "draft" });
   const fixture = await sharp({ create: { width: 320, height: 240, channels: 3, background: "#963f51" } }).png().toBuffer();
@@ -277,4 +304,44 @@ test("Next and Supabase enforce live operation reuse and fail closed before call
     requestId: pendingUpload.id, path: existingToken.body.path,
   }, "PUT")).status, 200);
   assert.equal(calls.length, 3);
+  await stopApp(uploadsPausedApp);
+
+  const client = new AbortController();
+  const cancelOperation = { request_id: fresh.id, revision: fresh.revision };
+  const canceled = api(app, second, "problem-brief", cancelOperation, "POST", client.signal);
+  const stopped = assert.rejects(canceled, { name: "AbortError" });
+  await waitForCalls(calls, 4);
+  client.abort();
+  await stopped;
+  calls[3].complete();
+  let observed;
+  for (let attempt = 0; attempt < 3; attempt++) {
+    observed = await api(app, second, "problem-brief", { ...cancelOperation, status_only: true });
+    if (observed.status !== 202) break;
+    await delay(150);
+  }
+  assert.equal(observed.status, 200, JSON.stringify(observed.body));
+  assert.equal(calls.length, 4);
+
+  // Use separate accounts and Next processes with the same final site slot.
+  const today = new Date().toISOString().slice(0, 10);
+  const { count, error } = await localDatabase.from("reno_qwen_calls").select("id", { count: "exact", head: true }).eq("usage_day", today);
+  assert.ifError(error);
+  assert.equal(typeof count, "number");
+  const limits = { QWEN_SITE_DAILY_LIMIT: String(count + 1) };
+  const [appA, appB] = await Promise.all([startApp(t, providerURL, limits), startApp(t, providerURL, limits)]);
+  const [userA, userB] = await Promise.all([account(), account()]);
+  const [homeA, homeB] = await Promise.all([createHome(appA, userA), createHome(appB, userB)]);
+  const [requestA, requestB] = await Promise.all([
+    save(appA, userA, "request", newRepair(homeA)),
+    save(appB, userB, "request", newRepair(homeB)),
+  ]);
+  const contenders = [
+    api(appA, userA, "problem-brief", { request_id: requestA.id, revision: requestA.revision }),
+    api(appB, userB, "problem-brief", { request_id: requestB.id, revision: requestB.revision }),
+  ];
+  await waitForCalls(calls, 5);
+  calls[4].complete();
+  assert.deepEqual((await Promise.all(contenders)).map(({ status }) => status).sort(), [200, 429]);
+  assert.equal(calls.length, 5);
 });

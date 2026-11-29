@@ -1,20 +1,14 @@
 import Image from "next/image";
 import { redirect } from "next/navigation";
 import { auth, signIn } from "@/auth";
-
-function safeCallbackUrl(value: string | string[] | undefined) {
-  if (typeof value !== "string" || !value.startsWith("/") || value.startsWith("//")) {
-    return "/onboarding";
-  }
-  return value;
-}
+import { safeLoginCallback } from "@/lib/login-callback";
 
 export default async function LoginPage({ searchParams }: PageProps<"/login">) {
   const session = await auth();
   if (session?.googleSubject) redirect("/home");
 
   const params = await searchParams;
-  const callbackUrl = safeCallbackUrl(params.callbackUrl);
+  const callbackUrl = safeLoginCallback(params.callbackUrl);
   const hasError = typeof params.error === "string";
   const googleConfigured = Boolean(process.env.AUTH_GOOGLE_ID && process.env.AUTH_GOOGLE_SECRET);
 

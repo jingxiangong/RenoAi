@@ -17,6 +17,16 @@ test("private application entry points require a session", async ({ request, pag
   }
 });
 
+test("the sign-in document has browser security headers", async ({ request }) => {
+  const response = await request.get("/login");
+  const headers = response.headers();
+  expect(headers["content-security-policy"]).toContain("frame-ancestors 'none'");
+  expect(headers["x-frame-options"]).toBe("DENY");
+  expect(headers["x-content-type-options"]).toBe("nosniff");
+  expect(headers["referrer-policy"]).toBe("same-origin");
+  expect(headers["x-powered-by"]).toBeUndefined();
+});
+
 test("a legacy session without its Google subject gets a fresh sign-in screen", async ({ context, page, baseURL }) => {
   await signInLocally(context, baseURL, "legacy-session", { legacy: true });
   await page.goto("/home");
@@ -27,6 +37,15 @@ test("a legacy session without its Google subject gets a fresh sign-in screen", 
 test("short-screen Demo keeps the confirmed brief, original home and account boundary", async ({ context, page, baseURL }) => {
   await signInLocally(context, baseURL, "test-a");
   await addHome(page, "HDB", "Tampines fixture");
+  const voice = page.getByRole("button", { name: "Start voice input" });
+  await expect(voice).toHaveAccessibleDescription(/may send audio to your browser’s speech service/);
+  const propertyTrigger = page.getByRole("button", { name: "HDB · My Home", exact: true });
+  await propertyTrigger.press("Enter");
+  await propertyTrigger.press("Tab");
+  const propertyOption = page.getByRole("button", { name: /HDB · My Home.*Tampines fixture/ });
+  await expect(propertyOption).toBeFocused();
+  await propertyOption.press("Escape");
+  await expect(propertyTrigger).toBeFocused();
   const extraction = await submitRepair(page, "My door rubs against the floor and will not close properly.");
   const originalScope = (await extraction.allHeaders())["x-reno-cache-scope"];
   expect(originalScope).toBeTruthy();
@@ -67,11 +86,15 @@ test("short-screen Demo keeps the confirmed brief, original home and account bou
   await contractor.click();
   await expect(page).toHaveURL(/\/requests\/[^/]+\/contractor$/);
   await expect(page.getByText("Demo assessment", { exact: true })).toBeVisible();
+  const originalContractorUrl = page.url();
   expect(analysisOnReload).toEqual([]);
 
   await addHome(page, "Condo", "Jurong fixture", "/onboarding?mode=new");
   await page.goto("/requests");
   await expect(page.getByText(/HDB.*My Home/)).toBeVisible();
+  await page.goto(originalContractorUrl);
+  await expect(page.getByText("My Home · HDB", { exact: true })).toBeVisible();
+  await expect(page.getByText(/My Home 2/)).toHaveCount(0);
 
   await page.goto("/home");
   await submitRepair(page, "The bedroom door is rubbing the floor and needs a small hinge adjustment.");
@@ -95,6 +118,59 @@ test("short-screen Demo keeps the confirmed brief, original home and account bou
   await page.goto(resultUrl);
   await expect(page.getByText(/project not found|request not found|repair not found/i)).toBeVisible();
   await expect(page.getByRole("heading", { name: "Door", exact: true })).toHaveCount(0);
+});
+
+test("stopping analysis wait leaves the saved repair and stops browser status requests", async ({ context, page, baseURL }) => {
+  await signInLocally(context, baseURL, "stop-wait-fixture");
+  await addHome(page, "HDB", "Stop waiting fixture");
+  await page.clock.install();
+  const calls = [];
+  await page.route("**/api/problem-brief", async (route) => {
+    calls.push(route.request().postDataJSON());
+    await route.fulfill({ status: 202, json: { state: "pending" } });
+  });
+  await submitRepair(page, "My bedroom door rubs against the floor and will not close properly.");
+  await page.getByRole("button", { name: "Stop waiting" }).click();
+  await expect(page).toHaveURL(/\/requests$/);
+  await expect(page.getByRole("link", { name: /My bedroom door rubs/ })).toBeVisible();
+  await page.clock.fastForward(10_000);
+  expect(calls).toHaveLength(1);
+  expect(calls[0]).not.toHaveProperty("status_only", true);
+});
+
+test("history signs thumbnails only near the viewport", async ({ context, page, baseURL }) => {
+  await signInLocally(context, baseURL, "history-thumbnails");
+  await addHome(page, "HDB", "Thumbnail fixture");
+  await page.evaluate(() => {
+    const key = Object.keys(localStorage).find((candidate) => candidate.startsWith("renoai.account.") && candidate.endsWith(".v1"));
+    const state = JSON.parse(localStorage.getItem(key));
+    for (let index = 1; index <= 12; index++) {
+      const id = `thumbnail_${index}`;
+      state.requests.push({
+        id,
+        property_id: state.properties[0].id,
+        description: `Thumbnail fixture ${index}`,
+        status: "draft",
+        created_at: new Date().toISOString(),
+        evidence: { photos: [{ id: `photo_${index}`, type: "photo", storage_path: `fixture/${id}/photo.jpg` }], videos: [] },
+      });
+    }
+    localStorage.setItem(key, JSON.stringify(state));
+  });
+  const signed = new Set();
+  const photo = await sharp({ create: { width: 40, height: 40, channels: 3, background: "#50588d" } }).jpeg().toBuffer();
+  await page.route("**/synthetic-thumbnail.jpg", (route) => route.fulfill({ contentType: "image/jpeg", body: photo }));
+  await page.route("**/api/uploads", async (route) => {
+    expect(route.request().method()).toBe("PATCH");
+    signed.add(route.request().postDataJSON().requestId);
+    await route.fulfill({ json: { url: `${baseURL}/synthetic-thumbnail.jpg`, expiresAt: new Date(Date.now() + 600_000).toISOString() } });
+  });
+  await page.goto("/requests");
+  await expect.poll(() => signed.has("thumbnail_1")).toBe(true);
+  expect(signed.size).toBeLessThan(12);
+  expect(signed.has("thumbnail_12")).toBe(false);
+  await page.getByRole("link", { name: /Thumbnail fixture 12/ }).scrollIntoViewIfNeeded();
+  await expect.poll(() => signed.has("thumbnail_12")).toBe(true);
 });
 
 test("both reports print five complete recommendations and two photos on A4 and Letter", async ({ context, page, baseURL }, testInfo) => {
@@ -137,22 +213,30 @@ test("both reports print five complete recommendations and two photos on A4 and 
     localStorage.setItem(key, JSON.stringify(cache));
   }, { requestId, fixtureSteps });
 
+  const reads = [];
+  let clockAdvance = 0;
   await page.route("**/api/uploads", async (route) => {
     expect(route.request().method()).toBe("PATCH");
     const { requestId: id, path } = route.request().postDataJSON();
     expect(id).toBe(requestId);
+    reads.push(path);
     await route.fulfill({ json: {
       url: `${baseURL}/synthetic-photo/${path.split("/").at(-1)}`,
-      expiresAt: new Date(Date.now() + 600_000).toISOString(),
+      expiresAt: new Date(Date.now() + clockAdvance + 600_000).toISOString(),
     } });
   });
   const photos = await Promise.all(["#50588d", "#9b7a48"].map((background) => (
     sharp({ create: { width: 1600, height: 1200, channels: 3, background } }).jpeg().toBuffer()
   )));
-  await page.route("**/synthetic-photo/*.jpg", (route) => route.fulfill({
-    contentType: "image/jpeg",
-    body: photos[route.request().url().endsWith("1.jpg") ? 0 : 1],
-  }));
+  await page.route("**/synthetic-photo/*.jpg", async (route) => {
+    expect((await route.request().allHeaders()).referer).toBeUndefined();
+    await route.fulfill({
+      contentType: "image/jpeg",
+      body: photos[route.request().url().endsWith("1.jpg") ? 0 : 1],
+    });
+  });
+
+  await page.clock.install();
 
   const views = {
     homeowner: resultUrl,
@@ -165,6 +249,15 @@ test("both reports print five complete recommendations and two photos on A4 and 
     for (const number of [1, 2]) {
       await expect(page.getByRole("button", { name: `Open repair photo ${number}` })).toBeVisible();
       await expect.poll(() => page.getByAltText(`Repair photo ${number}`, { exact: true }).evaluate((image) => image.naturalWidth)).toBe(1600);
+    }
+    if (view === "homeowner") {
+      expect(reads).toHaveLength(2);
+      clockAdvance = 615_000;
+      await page.clock.fastForward(clockAdvance);
+      expect(reads).toHaveLength(2);
+      await page.getByRole("button", { name: "Open repair photo 1" }).click();
+      await expect.poll(() => reads).toHaveLength(3);
+      await expect.poll(() => page.getByAltText("Repair photo 1", { exact: true }).evaluate((image) => image.naturalWidth)).toBe(1600);
     }
     await expect(page.getByText(/END FIFTH STEP/)).toBeVisible();
     await page.emulateMedia({ media: "print" });
@@ -184,5 +277,65 @@ test("both reports print five complete recommendations and two photos on A4 and 
       const links = execFileSync("pdfinfo", ["-url", destination], { encoding: "utf8" });
       expect(links).not.toContain("/synthetic-photo/");
     }
+  }
+});
+
+test("switching accounts hides an already open private tab on focus", async ({ context, page, baseURL }) => {
+  await signInLocally(context, baseURL, "focus-account-a");
+  const initialRead = page.waitForRequest((request) => (
+    new URL(request.url()).pathname === "/api/data" && request.method() === "GET"
+  ));
+  await addHome(page, "HDB", "Scope fixture");
+  const scope = (await (await initialRead).allHeaders())["x-reno-cache-scope"];
+  expect(scope).toBeTruthy();
+
+  const verified = await context.request.head("/api/data", { headers: { "x-reno-cache-scope": scope } });
+  expect(verified.status()).toBe(204);
+  expect(await verified.text()).toBe("");
+  await signInLocally(context, baseURL, "focus-account-b");
+  await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+  await expect(page.getByRole("alert").filter({ hasText: "Your signed-in account changed." })).toBeVisible();
+  await expect(page.getByRole("textbox", { name: "Describe the repair" })).toHaveCount(0);
+});
+
+test("a restored draft protects changes made by another open tab", async ({ context, page, baseURL }) => {
+  await signInLocally(context, baseURL, "same-account-draft");
+  await addHome(page, "HDB", "Concurrent draft fixture");
+  const requestId = "same_account_fixture";
+  await page.evaluate((id) => {
+    const key = Object.keys(localStorage).find((candidate) => candidate.startsWith("renoai.account.") && candidate.endsWith(".v1"));
+    const state = JSON.parse(localStorage.getItem(key));
+    state.requests.push({
+      id, property_id: state.properties[0].id, description: "Draft loaded by the first tab",
+      status: "draft", analysis_stage: "extract", schema_version: 1, revision: 1,
+      created_at: new Date().toISOString(), evidence: { photos: [], videos: [] },
+    });
+    localStorage.setItem(key, JSON.stringify(state));
+  }, requestId);
+  await page.goto(`/home?draft=${requestId}`);
+  const editor = page.getByRole("textbox", { name: "Describe the repair" });
+  await expect(editor).toHaveValue("Draft loaded by the first tab");
+  await editor.fill("Unsaved text in the original tab");
+
+  const another = await context.newPage();
+  try {
+    await another.goto("/home");
+    await expect(another.getByRole("heading", { name: "What needs fixing?" })).toBeVisible();
+    await another.evaluate((id) => {
+      const key = Object.keys(localStorage).find((candidate) => candidate.startsWith("renoai.account.") && candidate.endsWith(".v1"));
+      const state = JSON.parse(localStorage.getItem(key));
+      const current = state.requests.find((request) => request.id === id);
+      current.description = "Updated in a second tab";
+      current.revision++;
+      localStorage.setItem(key, JSON.stringify(state));
+    }, requestId);
+
+    await page.getByRole("button", { name: "Send repair description" }).click();
+    await expect(page.getByRole("alert").filter({ hasText: "This repair draft changed elsewhere." })).toBeVisible();
+    await expect(editor).toHaveValue("Unsaved text in the original tab");
+    await page.reload();
+    await expect(editor).toHaveValue("Updated in a second tab");
+  } finally {
+    await another.close();
   }
 });

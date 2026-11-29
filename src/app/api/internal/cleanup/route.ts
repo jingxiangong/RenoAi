@@ -19,13 +19,19 @@ export async function POST(request: Request) {
   const cutoff = new Date(Date.now() - retentionDays() * 86_400_000).toISOString();
   let claimed = 0;
   try {
-    const { data, error } = await supabase.rpc("reno_claim_evidence_cleanup", {
-      p_before: cutoff, p_limit: 50,
-    });
+    const [{ data, error }, ...prunedWindows] = await Promise.all([
+      supabase.rpc("reno_claim_evidence_cleanup", { p_before: cutoff, p_limit: 50 }),
+      supabase.rpc("reno_prune_media_link_windows", { p_limit: 50 }),
+      supabase.rpc("reno_prune_ai_status_windows", { p_limit: 50 }),
+    ]);
     if (error) throw error;
+    const pruningFailed = prunedWindows.some(({ error }) => error);
     const entries = data as { path: string; owner_id: string; request_id: string; cleanup_attempts: number }[];
     claimed = entries.length;
-    if (!claimed) return Response.json({ removed: 0 }, { headers });
+    if (!claimed) {
+      if (pruningFailed) throw new Error("Rate limit cleanup did not complete.");
+      return Response.json({ removed: 0 }, { headers });
+    }
 
     const bucket = supabase.storage.from(EVIDENCE_BUCKET);
     const { data: deleted, error: removalError } = await bucket.remove(entries.map((entry) => entry.path));
@@ -45,7 +51,7 @@ export async function POST(request: Request) {
       }));
       removed += settled.filter((result) => result.status === "fulfilled" && result.value).length;
     }
-    if (removed !== claimed) throw new Error("Evidence inventory update did not complete.");
+    if (removed !== claimed || pruningFailed) throw new Error("Evidence cleanup did not complete.");
     return Response.json({ removed }, { headers });
   } catch {
     console.error("RenoAI retention cleanup failed. Claimed entries remain retryable.", { claimed });

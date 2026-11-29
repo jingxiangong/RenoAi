@@ -16,7 +16,9 @@ begin
     'public.reno_accounts'::regclass,
     'public.reno_evidence_objects'::regclass,
     'public.reno_qwen_calls'::regclass,
-    'public.reno_repair_operations'::regclass
+    'public.reno_repair_operations'::regclass,
+    'public.reno_media_link_windows'::regclass,
+    'public.reno_ai_status_windows'::regclass
   ] loop
     if not (select relrowsecurity from pg_class where oid = private_table) then
       raise exception 'RLS is disabled on %', private_table;

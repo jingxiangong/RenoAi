@@ -30,6 +30,10 @@ function accountRoute(fallback: string, operation: (request: Request, account: S
   });
 }
 
+export const HEAD = accountRoute("Unable to check your session.", async () =>
+  new Response(null, { status: 204, headers: { "Cache-Control": "private, no-store" } })
+);
+
 export const GET = accountRoute("Unable to load saved data.", async (_request, account) => {
   if (!privateCloudConfigured() && process.env.AI_DEMO_MODE === "true") return json({ mode: "local" });
   const { ownerId } = await account.getCloudIdentity();
