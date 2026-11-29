@@ -1,5 +1,5 @@
 import { auth } from "@/auth";
-import { NextResponse, type NextFetchEvent, type NextRequest } from "next/server";
+import { NextResponse, type NextRequest } from "next/server";
 
 const verifyPage = auth((request) => {
   if (request.auth?.googleSubject) return NextResponse.next();
@@ -13,8 +13,8 @@ const verifyPage = auth((request) => {
   return NextResponse.redirect(loginUrl);
 });
 
-export async function proxy(request: NextRequest, event: NextFetchEvent) {
-  const response = await verifyPage(request, event);
+export async function proxy(request: NextRequest) {
+  const response = await verifyPage(request, { params: Promise.resolve({}) });
   // A navigation begun before a login switch must not refresh the previous account's cookie.
   response?.headers.delete("Set-Cookie");
   return response;
