@@ -16,9 +16,11 @@ function json(data: unknown, status = 200) {
 type SessionAccount = ReturnType<typeof authenticateAccount>;
 
 function accountRoute(fallback: string, operation: (request: Request, account: SessionAccount) => Promise<Response>) {
-  return auth(async (request) => {
+  return async (request: Request) => {
     try {
-      return await operation(request, authenticateAccount(request));
+      // A slow response must not refresh the session cookie after the user switches accounts.
+      const account = authenticateAccount({ auth: await auth(), headers: request.headers });
+      return await operation(request, account);
     } catch (error) {
       if (error instanceof AccountAccessError || error instanceof RepairApiError) {
         return json({ error: error.message }, error.status);
@@ -27,7 +29,7 @@ function accountRoute(fallback: string, operation: (request: Request, account: S
       console.error(fallback, error instanceof Error ? error.name : "database error");
       return json({ error: fallback }, 503);
     }
-  });
+  };
 }
 
 export const HEAD = accountRoute("Unable to check your session.", async () =>

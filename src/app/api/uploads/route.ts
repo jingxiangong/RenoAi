@@ -16,9 +16,9 @@ const cancelBody = z.object({ requestId, paths: z.array(path).min(1).max(2) });
 const headers = { "Cache-Control": "private, no-store" };
 
 function evidenceRoute<T>(schema: z.ZodType<T>, operation: (ownerId: string, input: T) => Promise<unknown>) {
-  return auth(async (request) => {
+  return async (request: Request) => {
     try {
-      const account = authenticateAccount(request);
+      const account = authenticateAccount({ auth: await auth(), headers: request.headers });
       const result = schema.safeParse(await readBoundedJson(request, 4_096));
       if (!result.success) throw new RepairApiError(400, "Invalid photo upload request.");
       const { ownerId } = await account.getCloudIdentity();
@@ -31,7 +31,7 @@ function evidenceRoute<T>(schema: z.ZodType<T>, operation: (ownerId: string, inp
       console.error("RenoAI evidence operation failed", error instanceof Error ? error.name : "Storage error");
       return Response.json({ error: "Photo storage is temporarily unavailable." }, { status: 503, headers });
     }
-  });
+  };
 }
 
 export const POST = evidenceRoute(prepareBody, (ownerId, input) => {

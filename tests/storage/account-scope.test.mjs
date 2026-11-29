@@ -413,3 +413,30 @@ test("an open home editor cannot overwrite a newer optimistic home edit from ano
   assert.equal(second.property(home.id).name, "Updated by first tab");
   delayed.resolve(acknowledge(operation, 2));
 });
+
+test("a focus while the old session response is pending rechecks current cookies", async (context) => {
+  mockBrowser(context);
+  const existing = repair("account-a-record", undefined, { revision: 1 });
+  const oldSessionResponse = Promise.withResolvers();
+  let sessionChecks = 0;
+  context.mock.method(globalThis, "fetch", async (_url, options) => {
+    if (!options.method) return cloud([existing]);
+    assert.equal(options.method, "HEAD");
+    sessionChecks++;
+    return sessionChecks === 1 ? oldSessionResponse.promise : response(null, 409);
+  });
+  const store = createLocalStore("first");
+  await store.syncFromCloud();
+  const firstFocus = store.syncOnFocus();
+  assert.equal(sessionChecks, 1);
+
+  const nextFocus = store.syncOnFocus();
+  store.syncOnFocus();
+  assert.equal(sessionChecks, 1);
+  oldSessionResponse.resolve(response(null, 204));
+  await Promise.all([firstFocus, nextFocus]);
+
+  assert.equal(sessionChecks, 2);
+  assert.equal(store.syncState().staleAccount, true);
+  assert.equal(store.request(existing.id), undefined);
+});

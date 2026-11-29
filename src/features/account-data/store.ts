@@ -112,6 +112,7 @@ export function createLocalStore(scope: string | null, verifiedLegacyScope?: str
   const writes = new Map<string, Promise<void>>();
   let cloudSync: Promise<void> | undefined;
   let sessionCheck: Promise<void> | undefined;
+  let sessionCheckQueued = false;
   let lastCloudCheck = 0;
   let mode: SyncState["mode"] = scope ? "loading" : "unavailable";
   let error: string | null = null;
@@ -458,18 +459,31 @@ export function createLocalStore(scope: string | null, verifiedLegacyScope?: str
   }
 
   function syncOnFocus() {
-    if (!scope || sessionCheck || invalidScope) return sessionCheck;
+    if (!scope || invalidScope) return;
+    if (sessionCheck) {
+      // The earlier request can carry the session cookie from before this focus event.
+      sessionCheckQueued = true;
+      return sessionCheck;
+    }
     if (Date.now() - lastCloudCheck >= ACCOUNT_REFRESH_INTERVAL_MS && !cloudSync) return syncFromCloud(true);
-    sessionCheck = fetch("/api/data", {
-      method: "HEAD",
-      headers: { "x-reno-cache-scope": scope },
-      cache: "no-store",
-      signal: AbortSignal.timeout(ACCOUNT_API_TIMEOUT_MS),
-    }).then((response) => {
-      if (response.status === 401 || response.status === 409) markAccountChanged();
-    }).catch(() => {
-      // The next full account refresh exposes connectivity failures and offers a retry.
-    }).finally(() => { sessionCheck = undefined; });
+
+    const check = async () => {
+      do {
+        sessionCheckQueued = false;
+        try {
+          const response = await fetch("/api/data", {
+            method: "HEAD",
+            headers: { "x-reno-cache-scope": scope },
+            cache: "no-store",
+            signal: AbortSignal.timeout(ACCOUNT_API_TIMEOUT_MS),
+          });
+          if (response.status === 401 || response.status === 409) markAccountChanged();
+        } catch {
+          // The next full account refresh exposes connectivity failures and offers a retry.
+        }
+      } while (sessionCheckQueued && !invalidScope);
+    };
+    sessionCheck = check().finally(() => { sessionCheck = undefined; });
     return sessionCheck;
   }
 

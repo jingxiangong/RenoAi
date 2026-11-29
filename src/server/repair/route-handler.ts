@@ -13,9 +13,9 @@ export function repairPost<Schema extends z.ZodType>(
   run: (input: z.output<Schema>, account: ReturnType<typeof authenticateAccount>, signal: AbortSignal) => Promise<{ state: string }>,
   fallback: string,
 ) {
-  return auth(async function POST(request) {
+  return async function POST(request: Request) {
     try {
-      const account = authenticateAccount(request);
+      const account = authenticateAccount({ auth: await auth(), headers: request.headers });
       const input = schema.parse(await readBoundedJson(request, MAX_AI_REQUEST_BYTES));
       const result = await run(input, account, request.signal);
       return NextResponse.json(result, { status: result.state === "pending" ? 202 : 200, headers });
@@ -29,5 +29,5 @@ export function repairPost<Schema extends z.ZodType>(
       console.error(fallback, error instanceof Error ? error.name : "unknown error");
       return NextResponse.json({ error: fallback }, { status: 500, headers });
     }
-  });
+  };
 }

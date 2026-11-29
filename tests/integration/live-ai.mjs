@@ -110,6 +110,7 @@ async function api(origin, identity, path, data, method = "POST", signal) {
     },
     body: data && JSON.stringify(data),
   });
+  assert.equal(response.headers.getSetCookie().length, 0, `${path} verification must not refresh an older session`);
   return { status: response.status, body: await response.json() };
 }
 

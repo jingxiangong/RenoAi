@@ -1,11 +1,12 @@
 import { expect } from "@playwright/test";
 import { encode } from "next-auth/jwt";
 
-export async function signInLocally(context, baseURL, account, { legacy = false } = {}) {
+export async function signInLocally(context, baseURL, account, { legacy = false, maxAge } = {}) {
   const name = "authjs.session-token";
   const value = await encode({
     secret: process.env.RENO_BROWSER_SESSION_SECRET,
     salt: name,
+    maxAge,
     token: {
       sub: account,
       ...(legacy ? {} : { googleSubject: account, googleEmailVerified: true }),

@@ -34,6 +34,13 @@ test("a legacy session without its Google subject gets a fresh sign-in screen", 
   await expect(page.getByRole("button", { name: "Sign in with Google" })).toBeVisible();
 });
 
+test("an expired session cannot use a private API or revisit account pages", async ({ context, page, baseURL }) => {
+  await signInLocally(context, baseURL, "expired-session", { maxAge: -120 });
+  expect((await context.request.get("/api/data")).status()).toBe(401);
+  await page.goto("/requests");
+  await expect(page).toHaveURL(/\/login\?callbackUrl=/);
+});
+
 test("short-screen Demo keeps the confirmed brief, original home and account boundary", async ({ context, page, baseURL }) => {
   await signInLocally(context, baseURL, "test-a");
   await addHome(page, "HDB", "Tampines fixture");
@@ -292,6 +299,13 @@ test("switching accounts hides an already open private tab on focus", async ({ c
   const verified = await context.request.head("/api/data", { headers: { "x-reno-cache-scope": scope } });
   expect(verified.status()).toBe(204);
   expect(await verified.text()).toBe("");
+  expect(verified.headers()["set-cookie"]).toBeUndefined();
+  const pageResponse = await context.request.get("/home");
+  expect(pageResponse.status()).toBe(200);
+  expect(pageResponse.headers()["set-cookie"]).toBeUndefined();
+  const session = await context.request.get("/api/auth/session");
+  expect(session.status()).toBe(200);
+  expect(session.headers()["set-cookie"]).toBeUndefined();
   await signInLocally(context, baseURL, "focus-account-b");
   await page.evaluate(() => window.dispatchEvent(new Event("focus")));
   await expect(page.getByRole("alert").filter({ hasText: "Your signed-in account changed." })).toBeVisible();

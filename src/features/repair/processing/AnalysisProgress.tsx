@@ -20,6 +20,7 @@ export function AnalysisProgress({ requestId, mode }: { requestId: string; mode:
   const [operationError, setOperationError] = useState("");
   const hasRequest = Boolean(item);
   const isFinal = item?.analysis_stage === "final" || item?.analysis_stage === "complete";
+  const source = item?.analysis_source ?? item?.project?.source ?? mode;
   const error = operationError || (!hasRequest && !sync.loading ? sync.error ?? "Request not found." : "");
 
   useEffect(() => {
@@ -71,7 +72,7 @@ export function AnalysisProgress({ requestId, mode }: { requestId: string; mode:
             {firstPhoto && <EvidencePhoto requestId={requestId} photo={firstPhoto} alt="Repair evidence" />}
             {!error && <i className="ai-scan-line" aria-hidden />}
           </div>
-          <p className="ai-processing-mode">{analysisSourceLabel(item?.analysis_source ?? item?.project?.source ?? mode, item?.project?.assessment_method)}</p>
+          <p className="ai-processing-mode">{analysisSourceLabel(source, item?.project?.assessment_method)}</p>
           <h1>{heading}</h1>
           {error ? (
             <div className="ai-processing-error" role="alert">
@@ -79,7 +80,7 @@ export function AnalysisProgress({ requestId, mode }: { requestId: string; mode:
               {hasRequest && <button className="secondary-btn" type="button" onClick={() => {
                 setOperationError("");
                 setAttempt((value) => value + 1);
-              }}>Check status</button>}
+              }}>Resume analysis</button>}
               <button className="secondary-btn" type="button" onClick={() => router.replace(backTo)}>
                 {isFinal ? "Back to review" : "Saved requests"}
               </button>
@@ -88,7 +89,7 @@ export function AnalysisProgress({ requestId, mode }: { requestId: string; mode:
             <>
               <div className="ai-progress-dots" aria-hidden><i /><i /><i /></div>
               {hasRequest && !sync.loading && <div className="ai-processing-stop">
-                {mode === "live" && <p>A request already sent may finish after you leave.</p>}
+                {source === "live" && <p>A request already sent may finish after you leave.</p>}
                 <button className="secondary-btn" type="button" onClick={stopWaiting}>Stop waiting</button>
               </div>}
             </>
