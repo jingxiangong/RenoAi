@@ -1,48 +1,71 @@
 import { z } from "zod";
+import { MAX_CLARIFICATION_ANSWER_LENGTH, MAX_REPAIR_DESCRIPTION_LENGTH } from "@/lib/repair-limits";
 import {
-  MAX_AI_IMAGE_DATA_URL_LENGTH,
-  MAX_CLARIFICATION_ANSWER_LENGTH,
-  MAX_REPAIR_DESCRIPTION_LENGTH,
-  MAX_REPAIR_PHOTOS,
-} from "@/lib/repair-limits";
-import { ProblemBriefSchema } from "@/schemas/problem-brief.schema";
-import { MediaItemSchema } from "@/schemas/project-brief.schema";
+  MAX_CLARIFICATION_QUESTION_LENGTH,
+  MAX_CLARIFICATION_QUESTIONS,
+  ProblemBriefSchema,
+} from "@/schemas/problem-brief.schema";
 import { PropertySchema } from "@/schemas/property.schema";
 
-const RequestIdSchema = z.string().trim().min(1).max(128);
-
-const problemInput = {
+export const RequestIdSchema = z.string().trim().min(1).max(128);
+const RevisionSchema = z.number().int().positive().max(2_147_483_647);
+const requestInput = {
   request_id: RequestIdSchema,
-  property: PropertySchema.pick({ id: true, home_type: true }),
+  revision: RevisionSchema.optional(),
+};
+const localInput = {
+  property: PropertySchema.pick({ id: true, home_type: true }).extend({ id: RequestIdSchema }),
   description: z.string().trim().min(1).max(MAX_REPAIR_DESCRIPTION_LENGTH),
   category_hint: z.string().max(100).optional(),
 };
 
-export const ExtractionInputSchema = z.object({
-  ...problemInput,
-  image_data_urls: z.array(z.string().max(MAX_AI_IMAGE_DATA_URL_LENGTH)
-    .regex(/^data:image\/jpeg;base64,[A-Za-z0-9+/]+={0,2}$/))
-    .max(MAX_REPAIR_PHOTOS).optional(),
+const clarificationAnswer = z.object({
+  question: z.string().max(MAX_CLARIFICATION_QUESTION_LENGTH),
+  answer: z.string().trim().min(1).max(MAX_CLARIFICATION_ANSWER_LENGTH),
+});
+export const ClarificationAnswersSchema = z.array(clarificationAnswer).min(1).max(MAX_CLARIFICATION_QUESTIONS);
+const localConfirmation = z.object({
+  confirmed: z.literal(true),
+  confirmed_at: z.iso.datetime(),
+  brief_version: RevisionSchema,
+  proof: z.string().regex(/^[a-f0-9]{64}$/),
 });
 
-const clarificationFields = z.object({
-  clarification: z.string().max(4_000),
-  existing_problem_brief: ProblemBriefSchema.optional(),
-  existing_brief: ProblemBriefSchema.optional(),
-  clarification_history: z.array(z.object({
-    question: z.string().max(500),
-    answer: z.string().trim().min(1).max(MAX_CLARIFICATION_ANSWER_LENGTH),
-  })).max(4),
+export const ExtractionInputSchema = z.strictObject({
+  ...requestInput,
+  local: z.object(localInput).optional(),
 });
 
-export const ClarificationInputSchema = z.object({ ...problemInput, ...clarificationFields.shape });
-
-export type ProblemAnalysisInput = z.infer<typeof ExtractionInputSchema> & Partial<z.infer<typeof clarificationFields>>;
-
-export const FinalAnalysisInputSchema = z.object({
-  problem: ProblemBriefSchema.extend({ request_id: RequestIdSchema }),
-  evidence: z.object({ photos: z.array(MediaItemSchema), videos: z.array(MediaItemSchema) })
-    .default({ photos: [], videos: [] }),
+export const ClarificationInputSchema = z.strictObject({
+  ...requestInput,
+  answers: ClarificationAnswersSchema,
+  local: z.object({ ...localInput, existing_problem_brief: ProblemBriefSchema }).optional(),
 });
 
+export const ConfirmationInputSchema = z.strictObject({
+  ...requestInput,
+  local: z.object({ problem: ProblemBriefSchema, brief_version: RevisionSchema }).optional(),
+});
+
+export const FinalAnalysisInputSchema = z.strictObject({
+  ...requestInput,
+  local: z.object({
+    problem: ProblemBriefSchema,
+    description: z.string().trim().min(1).max(MAX_REPAIR_DESCRIPTION_LENGTH),
+    confirmation: localConfirmation,
+  }).optional(),
+});
+
+export type ExtractionInput = z.infer<typeof ExtractionInputSchema>;
+export type ClarificationInput = z.infer<typeof ClarificationInputSchema>;
+export type ConfirmationInput = z.infer<typeof ConfirmationInputSchema>;
 export type FinalAnalysisInput = z.infer<typeof FinalAnalysisInputSchema>;
+export type ProblemAnalysisInput = {
+  request_id: string;
+  property: z.infer<typeof localInput.property>;
+  description: string;
+  category_hint?: string;
+  existing_problem_brief?: z.infer<typeof ProblemBriefSchema>;
+  clarification_history?: z.infer<typeof ClarificationAnswersSchema>;
+  clarification?: string;
+};

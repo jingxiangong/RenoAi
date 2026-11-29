@@ -1,34 +1,32 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { auth } from "@/auth";
+import { AccountAccessError, authenticateAccount } from "@/server/account";
+import { readBoundedJson } from "@/server/http/bounded-body";
 import { RepairApiError } from "@/server/http/repair-error";
 
-function errorResponse(error: unknown, fallback: string) {
-  if (error instanceof RepairApiError) {
-    return NextResponse.json({ error: error.message }, { status: error.status });
-  }
-  if (error instanceof z.ZodError) {
-    return NextResponse.json({ error: "Check the repair details and attachment limits, then try again." }, { status: 400 });
-  }
-  console.error(fallback, error instanceof Error ? error.name : "unknown error");
-  return NextResponse.json({ error: fallback }, { status: 500 });
-}
+const MAX_AI_REQUEST_BYTES = 65_536;
 
-export function repairPost<Schema extends z.ZodTypeAny>(
+export function repairPost<Schema extends z.ZodType>(
   schema: Schema,
-  run: (input: z.output<Schema>, email: string) => Promise<unknown>,
+  run: (input: z.output<Schema>, account: ReturnType<typeof authenticateAccount>) => Promise<{ state: string }>,
   fallback: string,
 ) {
   return auth(async function POST(request) {
-    const email = request.auth?.user?.email;
-    if (!email) {
-      return NextResponse.json({ error: "Authentication required" }, { status: 401 });
-    }
     try {
-      const input = schema.parse(await request.json());
-      return NextResponse.json(await run(input, email));
+      const account = authenticateAccount(request);
+      const input = schema.parse(await readBoundedJson(request, MAX_AI_REQUEST_BYTES));
+      const result = await run(input, account);
+      return NextResponse.json(result, { status: result.state === "pending" ? 202 : 200 });
     } catch (error) {
-      return errorResponse(error, fallback);
+      if (error instanceof RepairApiError || error instanceof AccountAccessError) {
+        return NextResponse.json({ error: error.message }, { status: error.status });
+      }
+      if (error instanceof z.ZodError) {
+        return NextResponse.json({ error: "Check the repair details and try again." }, { status: 400 });
+      }
+      console.error(fallback, error instanceof Error ? error.name : "unknown error");
+      return NextResponse.json({ error: fallback }, { status: 500 });
     }
   });
 }

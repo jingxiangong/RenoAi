@@ -1,6 +1,8 @@
+import Image from "next/image";
 import type { ProblemBrief } from "@/schemas/problem-brief.schema";
 import type { MediaItem } from "@/schemas/project-brief.schema";
 import type { ReactNode } from "react";
+import { EvidencePhoto } from "../project/EvidencePhoto";
 
 export function ProblemBriefCard({
   brief,
@@ -30,14 +32,9 @@ export function ProblemBriefCard({
 
   return (
     <section className="analysis-brief-card">
-      <div className="analysis-photo-row" aria-label="Repair photos">
-        {Array.from({ length: 3 }, (_, index) => {
-          const photo = photos[index];
-          return photo
-            ? <img src={photo.thumbnail_url || photo.storage_url} alt={`Repair evidence ${index + 1}`} key={photo.id} />
-            : <span aria-hidden key={index} />;
-        })}
-      </div>
+      {photos.length > 0 && <div className="analysis-photo-row" aria-label="Repair photos">
+        {photos.map((photo, index) => <EvidencePhoto key={photo.id} requestId={brief.request_id} photo={photo} alt={`Repair photo ${index + 1}`} />)}
+      </div>}
       <div className="analysis-detail-table">
         {details.map(([label, value]) => (
           <div className="analysis-detail-row" key={label}>
@@ -52,10 +49,10 @@ export function ProblemBriefCard({
           </div>
         ))}
       </div>
-      <button className="analysis-more-toggle" type="button" aria-expanded={expanded} onClick={onToggle}>
+      {extraDetails.length > 0 && onToggle && <button className="analysis-more-toggle" type="button" aria-expanded={expanded} onClick={onToggle}>
         More details...
-        <img className={expanded ? "open" : ""} src="/analysis/issue-chevron.svg" alt="" width={8} height={5} />
-      </button>
+        <Image className={expanded ? "open" : ""} src="/analysis/issue-chevron.svg" alt="" width={8} height={5} />
+      </button>}
       {footer}
     </section>
   );

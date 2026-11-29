@@ -1,51 +1,81 @@
 import { NextResponse } from "next/server";
+import { z } from "zod";
 import { auth } from "@/auth";
 import { PropertySchema } from "@/schemas/property.schema";
-import { deleteAccountRecord, listAccountRecords, saveAccountRecord } from "@/server/account-data/repository";
-import { cacheScopeForEmail } from "@/server/cache-scope";
-import { ownerIdForEmail } from "@/server/supabase";
+import { RecordIdSchema, RecordRevisionSchema, RepairRequestSchema } from "@/schemas/repair-request.schema";
+import { AccountAccessError, authenticateAccount } from "@/server/account";
+import { listAccountRecords, mutateAccountRecord } from "@/server/account-data/repository";
+import { readBoundedJson } from "@/server/http/bounded-body";
+import { RepairApiError } from "@/server/http/repair-error";
+import { privateCloudConfigured } from "@/server/supabase";
 
-function accountRoute(fallback: string, operation: (request: Request, ownerId: string) => Promise<Response>) {
+function json(data: unknown, status = 200) {
+  return NextResponse.json(data, { status, headers: { "Cache-Control": "private, no-store" } });
+}
+
+type SessionAccount = ReturnType<typeof authenticateAccount>;
+
+function accountRoute(fallback: string, operation: (request: Request, account: SessionAccount) => Promise<Response>) {
   return auth(async (request) => {
-    const email = request.auth?.user?.email;
-    if (!email) return NextResponse.json({ error: "Authentication required" }, { status: 401 });
-    if (request.headers.get("x-reno-cache-scope") !== cacheScopeForEmail(email)) {
-      return NextResponse.json({ error: "Account changed. Reload and try again." }, { status: 409 });
-    }
-
     try {
-      return await operation(request, ownerIdForEmail(email));
+      return await operation(request, authenticateAccount(request));
     } catch (error) {
-      console.error(fallback, error);
-      return NextResponse.json({ error: fallback }, { status: 500 });
+      if (error instanceof AccountAccessError || error instanceof RepairApiError) {
+        return json({ error: error.message }, error.status);
+      }
+      if (error instanceof z.ZodError) return json({ error: "Invalid record or version." }, 400);
+      console.error(fallback, error instanceof Error ? error.name : "database error");
+      return json({ error: fallback }, 503);
     }
   });
 }
 
-export const GET = accountRoute("Unable to load saved data", async (_request, ownerId) => {
-  return NextResponse.json(await listAccountRecords(ownerId));
+export const GET = accountRoute("Unable to load saved data.", async (_request, account) => {
+  if (!privateCloudConfigured() && process.env.AI_DEMO_MODE === "true") return json({ mode: "local" });
+  const { ownerId } = await account.getCloudIdentity();
+  return json({ mode: "cloud", ...await listAccountRecords(ownerId) });
 });
 
-export const POST = accountRoute("Unable to save data", async (request, ownerId) => {
-  const body = await request.json() as { kind?: unknown; data?: { id?: unknown } };
-  if (body?.kind === "property") {
-    await saveAccountRecord(ownerId, "property", PropertySchema.parse(body.data));
-  } else {
-    const data = body?.data;
-    if (body?.kind !== "request" || typeof data?.id !== "string" || !data.id) {
-      return NextResponse.json({ error: "Invalid saved record" }, { status: 400 });
-    }
-    // Keep the full legacy JSON record, including fields added by different client versions.
-    await saveAccountRecord(ownerId, "request", { ...data, id: data.id });
-  }
-  return NextResponse.json({ ok: true });
+const MutationSchema = z.object({
+  kind: z.enum(["property", "request"]),
+  id: RecordIdSchema,
+  baseRevision: RecordRevisionSchema,
+  mutationId: z.uuid(),
 });
 
-export const DELETE = accountRoute("Unable to delete data", async (request, ownerId) => {
-  const body = await request.json() as { kind?: unknown; id?: unknown };
-  if ((body?.kind !== "property" && body?.kind !== "request") || typeof body.id !== "string" || !body.id) {
-    return NextResponse.json({ error: "Invalid delete request" }, { status: 400 });
+const SaveMutationSchema = z.discriminatedUnion("kind", [
+  MutationSchema.extend({ kind: z.literal("property"), data: PropertySchema }),
+  MutationSchema.extend({ kind: z.literal("request"), data: RepairRequestSchema }),
+]);
+
+function mutationResponse(result: Awaited<ReturnType<typeof mutateAccountRecord>>) {
+  switch (result.status) {
+    case "ok":
+      return json(result);
+    case "deleted":
+      return json({ ...result, error: "This record was deleted. Pending changes were kept on this device." }, 409);
+    case "conflict":
+      return json({ ...result, error: "This record changed elsewhere. Pending changes were kept on this device." }, 409);
+    case "property":
+      return json({ ...result, error: "The home for this repair is missing." }, 409);
+    case "property_in_use":
+      return json({ ...result, error: "A saved repair still uses this home. Delete its repair records first." }, 409);
+    case "evidence":
+      return json({ ...result, error: "These photos are unavailable for this repair." }, 409);
+    default:
+      return json({ ...result, error: "Invalid record or version." }, 400);
   }
-  await deleteAccountRecord(ownerId, body.kind, body.id);
-  return NextResponse.json({ ok: true });
+}
+
+export const POST = accountRoute("Unable to save data.", async (request, account) => {
+  const input = SaveMutationSchema.parse(await readBoundedJson(request, 128 * 1024));
+  if (input.data.id !== input.id) return json({ error: "Mismatched record ID." }, 400);
+  const { ownerId } = await account.getCloudIdentity();
+  return mutationResponse(await mutateAccountRecord(ownerId, input));
+});
+
+export const DELETE = accountRoute("Unable to delete data.", async (request, account) => {
+  const input = MutationSchema.parse(await readBoundedJson(request, 4 * 1024));
+  const { ownerId } = await account.getCloudIdentity();
+  return mutationResponse(await mutateAccountRecord(ownerId, input));
 });

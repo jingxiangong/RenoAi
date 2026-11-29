@@ -4,73 +4,39 @@ import { useEffect, useRef, useState } from "react";
 import Image from "next/image";
 import { useRouter } from "next/navigation";
 import { SquarePen } from "lucide-react";
-import type { RepairRequest } from "@/features/account-data/store";
 import { useLocalStore } from "@/features/account-data/context";
-import { clearAnalysisImages } from "../analysis-images";
-import { runAnalysis, type AnalysisStage } from "./analysis-workflow";
+import { EvidencePhoto } from "../project/EvidencePhoto";
+import { analysisSourceLabel } from "../project/report-presentation";
+import { useRepairRequest } from "../use-repair-request";
+import { runAnalysis } from "./analysis-workflow";
 
-const phasesByStage = {
-  problem: [
-    ["Starting the image analysis", "Reading your photos and description"],
-    ["Detecting the repair issue", "Identifying the affected area and item"],
-    ["Building your repair brief", "Preparing your repair brief"],
-  ],
-  project: [
-    ["Starting the repair analysis", "Checking the likely repair method"],
-    ["Checking repair and pricing", "Comparing duration and price guidance"],
-    ["Finishing your repair plan", "Preparing your final repair plan"],
-  ],
-};
-
-export function AnalysisProgress({ requestId, stage }: { requestId: string; stage: AnalysisStage }) {
+export function AnalysisProgress({ requestId, mode }: { requestId: string; mode: "demo" | "live" }) {
   const localStore = useLocalStore();
   const router = useRouter();
-  const job = useRef<Promise<string> | null>(null);
-  const [item, setItem] = useState<RepairRequest>();
-  const [phase, setPhase] = useState(0);
-  const [error, setError] = useState("");
-  const phases = phasesByStage[stage];
-  const [heading, detail] = phases[phase];
+  const [item, , sync] = useRepairRequest(requestId);
+  const job = useRef<{ attempt: number; promise: ReturnType<typeof runAnalysis> } | null>(null);
+  const [attempt, setAttempt] = useState(0);
+  const [operationError, setOperationError] = useState("");
+  const hasRequest = Boolean(item);
+  const isFinal = item?.analysis_stage === "final" || item?.analysis_stage === "complete";
+  const error = operationError || (!hasRequest && !sync.loading ? sync.error ?? "Request not found." : "");
 
   useEffect(() => {
-    if (error) return;
-    const timer = window.setInterval(() => setPhase((value) => (value + 1) % phases.length), 900);
-    return () => window.clearInterval(timer);
-  }, [error, phases.length]);
-
-  useEffect(() => {
-    const request = localStore.request(requestId);
-    // eslint-disable-next-line react-hooks/set-state-in-effect -- Browser storage is read after hydration.
-    setItem(request);
-    if (!request) {
-      setError("Request not found.");
-      return;
-    }
-
+    if (!hasRequest || sync.loading) return;
     let active = true;
-    if (!job.current) {
-      const start = Date.now();
-      job.current = runAnalysis(stage, request, localStore.selectedProperty()).then(async (update) => {
-        const remaining = 2_200 - (Date.now() - start);
-        if (remaining > 0) await new Promise((resolve) => window.setTimeout(resolve, remaining));
-        if (stage === "problem") clearAnalysisImages(requestId);
-        localStore.saveRequest(update.request);
-        return `/repair/${requestId}/${update.destination}`;
-      });
-    }
-    // Reuse the same analysis if React re-runs the effect in development.
-    void job.current
-      .then((destination) => { if (active) router.replace(destination); })
+    if (job.current?.attempt !== attempt) job.current = { attempt, promise: runAnalysis(localStore, requestId) };
+    void job.current.promise
+      .then(({ destination }) => { if (active) router.replace(`/repair/${requestId}/${destination}`); })
       .catch((reason: unknown) => {
-        if (active) setError(reason instanceof Error ? reason.message : "Analysis could not be completed.");
+        if (active) setOperationError(reason instanceof Error ? reason.message : "Analysis could not be completed.");
       });
 
     return () => { active = false; };
-  }, [localStore, requestId, router, stage]);
+  }, [attempt, hasRequest, localStore, requestId, router, sync.loading]);
 
   const firstPhoto = item?.evidence.photos[0];
-  const photoUrl = firstPhoto?.thumbnail_url || firstPhoto?.storage_url;
-  const backTo = stage === "project" ? `/repair/${requestId}/review` : "/home";
+  const backTo = isFinal ? `/repair/${requestId}/review` : "/requests";
+  const heading = error ? "Analysis paused" : sync.loading ? "Loading your repair request" : isFinal ? "Preparing your repair plan" : "Preparing your repair brief";
 
   return (
     <main className="brief-shell ai-processing-shell">
@@ -80,26 +46,30 @@ export function AnalysisProgress({ requestId, stage }: { requestId: string; stag
       </header>
       <section className="ai-processing-content" aria-live="polite">
         <div className="ai-detect-message">
-          {photoUrl ? <img src={photoUrl} alt="Repair evidence" /> : <span aria-hidden />}
+          {firstPhoto && <EvidencePhoto requestId={requestId} photo={firstPhoto} alt="Repair evidence" />}
           <p>{item?.description || "Preparing your repair request..."}</p>
         </div>
         <div className="ai-detect-card">
-          <div className="ai-detect-photo">
-            {photoUrl ? <img src={photoUrl} alt="Repair being analysed" /> : <span aria-hidden />}
-            <i className="ai-scan-line" aria-hidden />
+          <div className="ai-detect-photo" aria-hidden>
+            {firstPhoto && <EvidencePhoto requestId={requestId} photo={firstPhoto} alt="" />}
+            {!error && <i className="ai-scan-line" />}
           </div>
-          <h1 key={error ? "error" : `heading-${phase}`}>{error ? "Analysis paused" : heading}</h1>
+          <p className="ai-processing-mode">{analysisSourceLabel(item?.analysis_source ?? item?.project?.source ?? mode)}</p>
+          <h1>{heading}</h1>
           {error ? (
             <div className="ai-processing-error" role="alert">
               <p>{error}</p>
+              {hasRequest && <button className="secondary-btn" type="button" onClick={() => {
+                setOperationError("");
+                setAttempt((value) => value + 1);
+              }}>Check status</button>}
               <button className="secondary-btn" type="button" onClick={() => router.replace(backTo)}>
-                {stage === "project" ? "Back to review" : "Back to Home"}
+                {isFinal ? "Back to review" : "Saved requests"}
               </button>
             </div>
           ) : (
             <>
-              <p className="ai-processing-phase" key={`phase-${phase}`}>{detail}…</p>
-              <div className="ai-progress-dots" aria-label="Analysis in progress"><i /><i /><i /></div>
+              <div className="ai-progress-dots" aria-hidden><i /><i /><i /></div>
             </>
           )}
         </div>

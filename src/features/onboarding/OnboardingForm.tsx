@@ -3,7 +3,7 @@
 import Image from "next/image";
 import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
-import { useLocalStore } from "@/features/account-data/context";
+import { useLocalStore, useSyncState } from "@/features/account-data/context";
 import { newId } from "@/lib/utils";
 import type { Property } from "@/schemas/property.schema";
 
@@ -35,6 +35,7 @@ function Stepper({ step }: { step: 1 | 2 }) {
 
 export function OnboardingForm({ isAddingProperty = false }: { isAddingProperty?: boolean }) {
   const localStore = useLocalStore();
+  const syncState = useSyncState();
   const router = useRouter();
   const [existing, setExisting] = useState<Property>();
   const [step, setStep] = useState<1 | 2>(1);
@@ -42,7 +43,7 @@ export function OnboardingForm({ isAddingProperty = false }: { isAddingProperty?
   const [area, setArea] = useState("");
 
   useEffect(() => {
-    if (isAddingProperty) return;
+    if (isAddingProperty || syncState.loading || syncState.mode === "unavailable") return;
     const property = localStore.selectedProperty();
     if (!localStore.properties().some((item) => item.id === property.id)) return;
     if (!property) return;
@@ -50,24 +51,33 @@ export function OnboardingForm({ isAddingProperty = false }: { isAddingProperty?
     setExisting(property);
     setHomeType(property.home_type);
     setArea(property.address.address_line);
-  }, [isAddingProperty, localStore]);
+  }, [isAddingProperty, localStore, syncState.loading, syncState.mode]);
 
   function submit(e: React.FormEvent) {
     e.preventDefault();
     const propertyCount = localStore.properties().length;
-    localStore.saveProperty({
-      id: existing?.id || newId("property"),
+    const property = existing ?? (isAddingProperty ? undefined : localStore.property(localStore.selectedProperty().id));
+    const saved = localStore.saveProperty({
+      id: property?.id || newId("property"),
       user_id: "user_local",
-      name: existing?.name || (propertyCount ? `My Home ${propertyCount + 1}` : "My Home"),
+      name: property?.name || (propertyCount ? `My Home ${propertyCount + 1}` : "My Home"),
       home_type: homeType,
       address: {
-        postal_code: existing?.address.postal_code || "",
+        postal_code: property?.address.postal_code || "",
         address_line: area.trim(),
-        ...(existing?.address.unit_number ? { unit_number: existing.address.unit_number } : {}),
+        ...(property?.address.unit_number ? { unit_number: property.address.unit_number } : {}),
       },
-      created_at: existing?.created_at || new Date().toISOString(),
+      created_at: property?.created_at || new Date().toISOString(),
     });
-    router.push("/home");
+    if (saved) router.push("/home");
+  }
+
+  if (syncState.loading || syncState.mode === "unavailable") {
+    return (
+      <main className="onboarding-page">
+        <p role="status">{syncState.loading ? "Loading your homes…" : "Your homes are currently unavailable."}</p>
+      </main>
+    );
   }
 
   if (step === 2) {
@@ -96,6 +106,7 @@ export function OnboardingForm({ isAddingProperty = false }: { isAddingProperty?
                   <input
                     aria-label="Home area"
                     placeholder="Enter your area, e.g. Tampines"
+                    maxLength={300}
                     value={area}
                     onChange={(event) => setArea(event.target.value)}
                     required

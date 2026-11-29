@@ -12,10 +12,32 @@
 }
 
 @media print {
-  html, body { background: white; }
-  .shell { max-width: none; padding: 0; background: white; box-shadow: none; }
-  .topbar, .no-print { display: none !important; }
-  .main { max-width: none; padding: 20px; }
-  .two-col, .detail-list { grid-template-columns: 1fr 1fr; }
-  .card, .detail-list { break-inside: avoid; box-shadow: none; }
+  @page { margin: 13mm; }
+
+  html, body { min-width: 0; background: white; }
+  .shell, .result-brief-page, .request-brief, .main {
+    width: 100%;
+    min-height: 0;
+    max-width: none;
+    margin: 0;
+    padding: 0;
+    background: white;
+    box-shadow: none;
+  }
+  .topbar, .brief-bottom-nav, .no-print { display: none !important; }
+  .stack, .two-col, .detail-list { display: block; }
+  .stack > *, .two-col > * { margin-bottom: 12px; }
+  .detail-list { overflow: visible; }
+  .detail + .detail { border-top: 1px solid var(--line); }
+  .card, .detail { padding: 8px 10px; background: white; box-shadow: none; }
+  .page-head { display: block; margin: 0 0 14px; }
+  .page-head h1 { font-size: 26px; }
+  .brief-section { padding: 10px 6px 12px; }
+  .work-content { display: block; }
+  .work-content .trade { margin-top: 8px; }
+  .report-work { orphans: 3; widows: 3; }
+  .brief-heading, .section-label, h1, h2 { break-after: avoid; }
+  .evidence-gallery { display: block; }
+  .evidence-gallery > * { display: inline-block; margin: 0 8px 8px 0; break-inside: avoid; }
+  .evidence-thumbnail { width: auto; height: auto; max-width: 65mm; max-height: 46mm; object-fit: contain; }
 }

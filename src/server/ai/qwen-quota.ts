@@ -1,53 +1,127 @@
 import "server-only";
 
-import { cacheScopeForEmail } from "@/server/cache-scope";
 import { RepairApiError } from "@/server/http/repair-error";
-import { createRenoQuotaSupabase } from "@/server/supabase";
+import { createRenoPrivateSupabase } from "@/server/supabase";
+import { qwenLimits, type AnalysisSource } from "./config";
 
-export type QwenCall = {
-  email: string;
+export type QwenStage = "extract" | "clarify" | "repair";
+export type QwenUsage = Partial<Record<"prompt_tokens" | "completion_tokens" | "total_tokens", number>>;
+type OperationKey = {
+  ownerId: string;
   requestId: string;
-  stage: "extract" | "clarify" | "repair";
+  revision: number;
+  stage: QwenStage;
 };
+
+export type OperationOutcome =
+  | { state: "pending" }
+  | { state: "complete"; request: unknown };
+
+type Claim = { state: "claimed" } | OperationOutcome;
 
 const quotaMessages: Record<string, string> = {
   clarification_limit: "This repair has already used its AI follow-up. Review the current brief to continue.",
   request_limit: "This repair has reached its AI limit for this step.",
   account_limit: "You have reached your daily AI limit. Try again after midnight UTC.",
   site_limit: "RenoAI has reached its daily AI limit. Try again after midnight UTC.",
+  concurrent_limit: "Another analysis is already running for this account. Try again shortly.",
+  frequency_limit: "Too many new analyses in the last minute. Wait a minute and try again.",
+  beta_limit: "RenoAI has reached its total Beta AI allowance. New model calls are paused.",
 };
 
-function dailyLimit(name: "QWEN_ACCOUNT_DAILY_LIMIT" | "QWEN_SITE_DAILY_LIMIT", fallback: number) {
-  const configured = process.env[name]?.trim();
-  if (!configured) return fallback;
-  const value = Number(configured);
-  if (!Number.isInteger(value) || value < 1 || value > 2_147_483_647) {
-    throw new Error(`Invalid ${name}: expected a positive integer`);
+export class QwenUnknownOutcome extends RepairApiError {
+  constructor() {
+    super(502, "The model outcome is unknown. This operation will not be submitted again automatically.");
   }
-  return value;
 }
 
-export async function reserveQwenCall({ email, requestId, stage }: QwenCall) {
-  let result: string;
-  try {
-    const { data, error } = await createRenoQuotaSupabase()
-      .rpc("reno_reserve_qwen_call", {
-        p_account_id: cacheScopeForEmail(email),
-        p_request_id: requestId,
-        p_stage: stage,
-        p_account_daily_limit: dailyLimit("QWEN_ACCOUNT_DAILY_LIMIT", 12),
-        p_site_daily_limit: dailyLimit("QWEN_SITE_DAILY_LIMIT", 120),
-      })
-      .abortSignal(AbortSignal.timeout(5_000));
-    if (error) throw error;
-    result = data;
-  } catch (error) {
-    console.error("Qwen quota unavailable", error instanceof Error ? error.message : "database error");
-    throw new RepairApiError(503, "Live AI is unavailable because usage limits could not be checked.");
+function validateOutcome(value: unknown): { state: string; request?: unknown; status?: number; message?: string } {
+  if (typeof value !== "object" || value === null || !("state" in value) || typeof value.state !== "string") {
+    throw new RepairApiError(503, "Analysis could not check its saved operation. Check again shortly.");
   }
+  return value as ReturnType<typeof validateOutcome>;
+}
 
-  if (result === "allowed") return;
-  const message = Object.hasOwn(quotaMessages, result) ? quotaMessages[result] : undefined;
-  if (message) throw new RepairApiError(429, message);
-  throw new RepairApiError(503, "Live AI is unavailable because usage limits could not be checked.");
+function operationKey({ ownerId, requestId, revision, stage }: OperationKey) {
+  return { p_owner_id: ownerId, p_request_id: requestId, p_revision: revision, p_stage: stage };
+}
+
+export async function claimRepairOperation(key: OperationKey, options: {
+  quotaId: string;
+  source: AnalysisSource;
+  usesModel: boolean;
+  fingerprint: string;
+  startAllowed: boolean;
+  unavailableMessage: string;
+}): Promise<Claim> {
+  let result: ReturnType<typeof validateOutcome>;
+  try {
+    const { data, error } = await createRenoPrivateSupabase().rpc("reno_claim_repair_operation", {
+      ...operationKey(key),
+      p_account_id: options.quotaId,
+      p_source: options.source,
+      p_uses_model: options.usesModel,
+      p_fingerprint: options.fingerprint,
+      p_start_allowed: options.startAllowed,
+      ...qwenLimits(),
+    }).abortSignal(AbortSignal.timeout(5_000));
+    if (error) throw error;
+    result = validateOutcome(data);
+  } catch {
+    console.error("RenoAI operation or quota check unavailable");
+    throw new RepairApiError(503, "Analysis is unavailable because operations and usage limits could not be checked.");
+  }
+  switch (result.state) {
+    case "claimed":
+    case "pending":
+      return { state: result.state };
+    case "complete":
+      return { state: "complete", request: result.request };
+    case "unknown":
+      throw new QwenUnknownOutcome();
+    case "failed":
+      throw new RepairApiError(result.status === 429 ? 429 : 502, result.message || "The saved analysis operation failed.");
+    case "not_found":
+      throw new RepairApiError(404, "This repair or its home is no longer available.");
+    case "stale":
+      throw new RepairApiError(409, "This repair changed. Reopen it to continue from the current version.");
+    case "conflict":
+      throw new RepairApiError(409, "Another tab submitted different answers for this repair. Reopen the repair to continue.");
+    case "unavailable":
+      throw new RepairApiError(503, options.unavailableMessage);
+    default: {
+      const message = Object.hasOwn(quotaMessages, result.state) ? quotaMessages[result.state] : undefined;
+      if (message) throw new RepairApiError(429, message);
+      throw new RepairApiError(503, "Analysis could not check its saved operation.");
+    }
+  }
+}
+
+export async function finishRepairOperation(key: OperationKey, result:
+  | { data: object }
+  | { error: unknown },
+  usage?: QwenUsage,
+): Promise<OperationOutcome> {
+  const outcome = "data" in result ? "complete" : result.error instanceof QwenUnknownOutcome ? "unknown" : "failed";
+  const error = "error" in result && result.error instanceof RepairApiError ? result.error : undefined;
+  const { data, error: databaseError } = await createRenoPrivateSupabase().rpc("reno_finish_repair_operation", {
+    ...operationKey(key),
+    p_outcome: outcome,
+    p_data: "data" in result ? result.data : null,
+    p_error_category: outcome === "complete" ? null : outcome === "unknown" ? "provider_outcome_unknown" : "operation_failed",
+    p_error_status: error?.status ?? null,
+    p_error_message: error?.message ?? null,
+    p_usage: usage ?? null,
+  }).abortSignal(AbortSignal.timeout(5_000));
+  if (databaseError) {
+    throw new RepairApiError(503, "Analysis could not confirm its saved outcome. Check this operation again.");
+  }
+  const saved = validateOutcome(data);
+  if (saved.state === "complete") return { state: "complete", request: saved.request };
+  if (saved.state === "stale") {
+    throw new RepairApiError(409, "This repair was changed or deleted before the analysis finished.");
+  }
+  if (saved.state === "unknown") throw new QwenUnknownOutcome();
+  if (error) throw error;
+  throw new RepairApiError(502, "The analysis could not be completed. Open the repair to see its current state.");
 }

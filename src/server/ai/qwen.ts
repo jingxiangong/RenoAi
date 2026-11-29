@@ -1,11 +1,13 @@
 import "server-only";
 
 import type { ZodType } from "zod";
+import { readBoundedJson } from "@/server/http/bounded-body";
 import { RepairApiError } from "@/server/http/repair-error";
-import { reserveQwenCall, type QwenCall } from "./qwen-quota";
+import { QwenUnknownOutcome, type QwenStage, type QwenUsage } from "./qwen-quota";
 
 const DEFAULT_MODEL = "qwen3-vl-flash";
 const MAX_INPUT_TEXT_LENGTH = 12_000;
+const MAX_PROVIDER_RESPONSE_BYTES = 200_000;
 const MAX_OUTPUT_TOKENS = 1_200;
 
 function providerError(status: number) {
@@ -16,35 +18,36 @@ function providerError(status: number) {
     case 404:
       return new RepairApiError(502, "Qwen could not find the endpoint or model (HTTP 404). Check QWEN_BASE_URL and QWEN_MODEL.");
     case 429:
-      return new RepairApiError(429, "Qwen is limiting requests (HTTP 429). Check your Model Studio usage and try again later.");
+      return new RepairApiError(429, "Qwen is limiting requests (HTTP 429). The operation was recorded.");
     default:
-      return new RepairApiError(502, `Qwen rejected the repair request (HTTP ${status}). Try a short text-only report first.`);
+      return new RepairApiError(502, `Qwen rejected the repair request (HTTP ${status}).`);
   }
 }
 
-export async function requestQwen<T>({ call, system, input, schema, images = [] }: {
-  call: QwenCall;
+export async function requestQwen<T>({ stage, system, input, schema, images = [], onUsage }: {
+  stage: QwenStage;
   system: string;
   input: object;
   schema: ZodType<T>;
   images?: string[];
+  onUsage?: (usage: QwenUsage) => void;
 }): Promise<T> {
   const apiKey = process.env.QWEN_API_KEY?.trim();
-  if (!apiKey) throw new RepairApiError(503, "Live AI is not configured.");
+  if (!apiKey || process.env.AI_PAUSED === "true") throw new RepairApiError(503, "Live AI is unavailable.");
   const baseURL = process.env.QWEN_BASE_URL?.trim() || "https://dashscope-intl.aliyuncs.com/compatible-mode/v1";
   const defaultModel = process.env.QWEN_MODEL || DEFAULT_MODEL;
-  const model = call.stage === "repair" ? process.env.QWEN_REPAIR_MODEL || defaultModel : defaultModel;
-  const text = JSON.stringify(input);
-  if (text.length > MAX_INPUT_TEXT_LENGTH) {
+  const model = stage === "repair" ? process.env.QWEN_REPAIR_MODEL || defaultModel : defaultModel;
+  const promptInput = JSON.stringify(input);
+  if (promptInput.length > MAX_INPUT_TEXT_LENGTH) {
     throw new RepairApiError(400, "The repair brief is too long. Shorten the details and try again.");
   }
 
-  await reserveQwenCall(call);
   const signal = AbortSignal.timeout(30_000);
-  let choice: { message?: { content?: unknown }; finish_reason?: string } | undefined;
+  let response: Response;
   try {
-    const response = await fetch(`${baseURL.replace(/\/$/, "")}/chat/completions`, {
+    response = await fetch(`${baseURL.replace(/\/$/, "")}/chat/completions`, {
       method: "POST",
+      redirect: "error",
       headers: { "Content-Type": "application/json", Authorization: `Bearer ${apiKey}` },
       signal,
       body: JSON.stringify({
@@ -57,27 +60,34 @@ export async function requestQwen<T>({ call, system, input, schema, images = [] 
           {
             role: "user",
             content: images.length ? [
-              { type: "text", text },
+              { type: "text", text: promptInput },
               ...images.map((url) => ({ type: "image_url", image_url: { url } })),
-            ] : text,
+            ] : promptInput,
           },
         ],
       }),
     });
-    if (!response.ok) throw providerError(response.status);
-    const payload = await response.json();
+  } catch {
+    throw new QwenUnknownOutcome();
+  }
+  if (response.status >= 500 || response.status === 408) throw new QwenUnknownOutcome();
+  if (!response.ok) throw providerError(response.status);
+
+  let choice: { message?: { content?: unknown }; finish_reason?: string } | undefined;
+  try {
+    const payload = await readBoundedJson(response, MAX_PROVIDER_RESPONSE_BYTES) as { choices?: typeof choice[]; usage?: unknown };
+    const usage = parseUsage(payload?.usage);
+    if (usage) onUsage?.(usage);
     choice = payload?.choices?.[0];
   } catch (error) {
-    if (error instanceof RepairApiError) throw error;
-    if (signal.aborted) throw new RepairApiError(504, "Qwen timed out. Try a shorter description or fewer photos.");
-    if (error instanceof SyntaxError) throw new RepairApiError(502, "The Qwen endpoint returned an unreadable response. Check QWEN_BASE_URL.");
-    throw new RepairApiError(502, "Could not connect to Qwen. Check your network and QWEN_BASE_URL.");
+    if (signal.aborted || !(error instanceof RepairApiError)) throw new QwenUnknownOutcome();
+    throw new RepairApiError(502, "Qwen returned an unreadable or oversized response. The operation was recorded.");
   }
 
   if (choice?.finish_reason === "length") {
-    throw new RepairApiError(502, "Qwen reached the response limit. Try a shorter description or fewer photos.");
+    throw new RepairApiError(502, "Qwen reached the response limit. The operation was recorded.");
   }
-  const invalidBrief = () => new RepairApiError(502, "Qwen did not return a usable repair brief. Try again with a clearer description.");
+  const invalidBrief = () => new RepairApiError(502, "Qwen did not return usable repair details. The operation was recorded.");
   const content = choice?.message?.content;
   if (typeof content !== "string" || !content.trim()) throw invalidBrief();
   let repair: unknown;
@@ -89,4 +99,14 @@ export async function requestQwen<T>({ call, system, input, schema, images = [] 
   const output = schema.safeParse(repair);
   if (!output.success) throw invalidBrief();
   return output.data;
+}
+
+function parseUsage(value: unknown): QwenUsage | undefined {
+  if (typeof value !== "object" || value === null) return undefined;
+  const usage: QwenUsage = {};
+  for (const member of ["prompt_tokens", "completion_tokens", "total_tokens"] as const) {
+    const count = (value as Record<string, unknown>)[member];
+    if (typeof count === "number" && Number.isSafeInteger(count) && count >= 0) usage[member] = count;
+  }
+  return Object.keys(usage).length ? usage : undefined;
 }

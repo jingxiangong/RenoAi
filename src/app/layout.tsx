@@ -2,7 +2,7 @@ import type { Metadata, Viewport } from "next";
 import "./globals.css";
 import { auth } from "@/auth";
 import { LocalStoreProvider } from "@/features/account-data/context";
-import { cacheScopeForEmail } from "@/server/cache-scope";
+import { accountForSession } from "@/server/account";
 
 export const metadata: Metadata = {
   title: "RenoAI — Home repair, made clear",
@@ -12,11 +12,10 @@ export const metadata: Metadata = {
 export const viewport: Viewport = { width: "device-width", initialScale: 1, themeColor: "#f4f1ea" };
 
 export default async function RootLayout({ children }: Readonly<{ children: React.ReactNode }>) {
-  const email = (await auth())?.user?.email;
-  const scope = email ? cacheScopeForEmail(email) : null;
+  const account = accountForSession(await auth());
   return (
     <html lang="en">
-      <body><LocalStoreProvider scope={scope}>{children}</LocalStoreProvider></body>
+      <body><LocalStoreProvider scope={account?.scope ?? null} verifiedLegacyScope={account?.legacyScope}>{children}</LocalStoreProvider></body>
     </html>
   );
 }

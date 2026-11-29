@@ -11,7 +11,7 @@ function safeCallbackUrl(value: string | string[] | undefined) {
 
 export default async function LoginPage({ searchParams }: PageProps<"/login">) {
   const session = await auth();
-  if (session?.user) redirect("/home");
+  if (session?.googleSubject) redirect("/home");
 
   const params = await searchParams;
   const callbackUrl = safeCallbackUrl(params.callbackUrl);

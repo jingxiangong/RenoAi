@@ -1,40 +1,49 @@
-import { NextResponse } from "next/server";
+import { z } from "zod";
 import { auth } from "@/auth";
-import { prepareEvidenceUpload, signEvidenceRead } from "@/server/storage/evidence";
-import { ownerIdForEmail } from "@/server/supabase";
+import { AccountAccessError, authenticateAccount } from "@/server/account";
+import { readBoundedJson } from "@/server/http/bounded-body";
+import { RepairApiError } from "@/server/http/repair-error";
+import { cancelEvidenceUploads, completeEvidenceUpload, prepareEvidenceUpload, signEvidenceRead } from "@/server/storage/evidence";
+import { STORAGE_FILE_LIMIT_BYTES, UPLOAD_CONTENT_TYPES, uploadsAvailable } from "@/server/storage/settings";
 
-export const POST = auth(async function POST(request) {
-  const email = request.auth?.user?.email;
-  if (!email) return NextResponse.json({ error: "Authentication required" }, { status: 401 });
+const requestId = z.string().regex(/^[A-Za-z0-9_-]{1,128}$/);
+const path = z.string().min(1).max(256);
+const prepareBody = z.object({
+  requestId, contentType: z.enum(UPLOAD_CONTENT_TYPES), size: z.number().int().positive().max(STORAGE_FILE_LIMIT_BYTES),
+});
+const pathBody = z.object({ requestId, path });
+const cancelBody = z.object({ requestId, paths: z.array(path).min(1).max(2) });
+const headers = { "Cache-Control": "private, no-store" };
 
-  try {
-    const body = await request.json() as { requestId?: string; fileName?: string; contentType?: string };
-    if (typeof body?.requestId !== "string" || !body.requestId || typeof body.fileName !== "string" || !body.fileName
-      || typeof body.contentType !== "string" || !/^(image|video)\//.test(body.contentType)) {
-      return NextResponse.json({ error: "Invalid upload" }, { status: 400 });
+function evidenceRoute<T>(schema: z.ZodType<T>, operation: (ownerId: string, input: T) => Promise<unknown>) {
+  return auth(async (request) => {
+    try {
+      const account = authenticateAccount(request);
+      const result = schema.safeParse(await readBoundedJson(request, 4_096));
+      if (!result.success) throw new RepairApiError(400, "Invalid photo upload request.");
+      const { ownerId } = await account.getCloudIdentity();
+      return Response.json(await operation(ownerId, result.data), { headers });
+    } catch (error) {
+      if (error instanceof AccountAccessError || error instanceof RepairApiError) {
+        const code = error instanceof AccountAccessError && error.status === 409 ? "account_changed" : undefined;
+        return Response.json({ error: error.message, code }, { status: error.status, headers });
+      }
+      console.error("RenoAI evidence operation failed", error instanceof Error ? error.name : "Storage error");
+      return Response.json({ error: "Photo storage is temporarily unavailable." }, { status: 503, headers });
     }
-    return NextResponse.json(await prepareEvidenceUpload(ownerIdForEmail(email), {
-      requestId: body.requestId, fileName: body.fileName, contentType: body.contentType,
-    }));
-  } catch (error) {
-    console.error("Supabase signed upload failed", error);
-    return NextResponse.json({ error: "Unable to prepare upload" }, { status: 500 });
-  }
+  });
+}
+
+export const POST = evidenceRoute(prepareBody, (ownerId, input) => {
+  if (!uploadsAvailable()) throw new RepairApiError(503, "Photo uploads are currently unavailable.");
+  return prepareEvidenceUpload(ownerId, input);
 });
 
-export const PATCH = auth(async function PATCH(request) {
-  const email = request.auth?.user?.email;
-  if (!email) return NextResponse.json({ error: "Authentication required" }, { status: 401 });
+export const PUT = evidenceRoute(pathBody, (ownerId, { requestId, path }) => completeEvidenceUpload(ownerId, requestId, path));
 
-  try {
-    const body = await request.json() as { path?: string };
-    const ownerId = ownerIdForEmail(email);
-    if (typeof body?.path !== "string" || !body.path.startsWith(`${ownerId}/`)) {
-      return NextResponse.json({ error: "Invalid media path" }, { status: 400 });
-    }
-    return NextResponse.json(await signEvidenceRead(ownerId, body.path));
-  } catch (error) {
-    console.error("Supabase signed media URL failed", error);
-    return NextResponse.json({ error: "Unable to load uploaded media" }, { status: 500 });
-  }
+export const PATCH = evidenceRoute(pathBody, (ownerId, { requestId, path }) => signEvidenceRead(ownerId, requestId, path));
+
+export const DELETE = evidenceRoute(cancelBody, async (ownerId, { requestId, paths }) => {
+  await cancelEvidenceUploads(ownerId, requestId, paths);
+  return { cancelled: true };
 });

@@ -1,94 +1,143 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import { useRouter } from "next/navigation";
 import { ArrowLeft, ArrowRight } from "lucide-react";
-import type { RepairRequest } from "@/features/account-data/store";
 import { useLocalStore } from "@/features/account-data/context";
-import type { ProblemAnalysis } from "@/schemas/problem-brief.schema";
 import { MAX_CLARIFICATION_ANSWER_LENGTH } from "@/lib/repair-limits";
-import { postRepair } from "../api";
+import { clarifyAnalysis } from "../processing/analysis-workflow";
 import { useRepairRequest } from "../use-repair-request";
 import { ProblemBriefCard } from "./ProblemBriefCard";
 import { RepairIntakeMessage } from "./RepairIntakeMessage";
 
+type DraftAnswers = { version: number; answers: Record<number, string>; index: number };
+
+function readAnswerDraft(key: string, version: number): DraftAnswers | undefined {
+  try {
+    const saved = JSON.parse(sessionStorage.getItem(key) ?? "null");
+    if (saved?.version !== version || !saved.answers || !Number.isInteger(saved.index) || saved.index < 0 || saved.index > 3) return;
+    const answers: Record<number, string> = {};
+    for (let index = 0; index < 4; index++) {
+      const value = saved.answers[index];
+      if (typeof value === "string") answers[index] = value.slice(0, MAX_CLARIFICATION_ANSWER_LENGTH);
+    }
+    return { version, answers, index: saved.index };
+  } catch {
+    return;
+  }
+}
+
 export function ClarificationForm({ requestId }: { requestId: string }) {
   const localStore = useLocalStore();
   const router = useRouter();
-  const [item, setItem] = useRepairRequest(requestId);
+  const [item, , sync] = useRepairRequest(requestId);
   const [answers, setAnswers] = useState<Record<number, string>>({});
   const [questionIndex, setQuestionIndex] = useState(0);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const inFlight = useRef(false);
+  const dialogRef = useRef<HTMLDialogElement>(null);
+  const questionRef = useRef<HTMLHeadingElement>(null);
+  const questions = item?.analysis?.missing_questions;
+  const currentQuestion = questions?.[questionIndex];
+  const dialogVisible = Boolean(currentQuestion && item?.status === "collecting_info");
+  const draftKey = localStore.scope && `renoai.account.${localStore.scope}.clarification.${requestId}`;
+  const briefVersion = item?.brief_version ?? 0;
+  const questionCount = questions?.length ?? 0;
 
   useEffect(() => {
-    const previous = document.body.style.overflow;
-    document.body.style.overflow = "hidden";
-    return () => { document.body.style.overflow = previous; };
-  }, []);
+    if (!draftKey || !questionCount) return;
+    const saved = readAnswerDraft(draftKey, briefVersion);
+    if (!saved) return;
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- Restore the in-tab draft after the account record has hydrated.
+    setAnswers(saved.answers);
+    setQuestionIndex(Math.min(saved.index, questionCount - 1));
+  }, [briefVersion, draftKey, questionCount]);
 
   useEffect(() => {
-    if (item?.analysis && item.analysis.missing_questions.length === 0) {
-      router.replace(`/repair/${requestId}/review`);
+    const dialog = dialogRef.current;
+    if (!dialog || !dialogVisible) return;
+    dialog.showModal();
+    const viewport = window.visualViewport;
+    function fitViewport() {
+      if (!viewport || !dialog) return;
+      const keyboardSpace = Math.max(0, window.innerHeight - viewport.height - viewport.offsetTop);
+      dialog.style.setProperty("--clarification-height", `${viewport.height}px`);
+      dialog.style.setProperty("--clarification-bottom", `${keyboardSpace}px`);
     }
+    fitViewport();
+    viewport?.addEventListener("resize", fitViewport);
+    viewport?.addEventListener("scroll", fitViewport);
+    return () => {
+      dialog.close();
+      viewport?.removeEventListener("resize", fitViewport);
+      viewport?.removeEventListener("scroll", fitViewport);
+    };
+  }, [dialogVisible]);
+
+  useEffect(() => {
+    if (dialogVisible) questionRef.current?.focus();
+  }, [currentQuestion, dialogVisible]);
+
+  useEffect(() => {
+    if (item?.status === "ready") router.replace(`/repair/${requestId}/result`);
+    else if (item?.analysis && (!item.analysis.missing_questions.length || item.status !== "collecting_info")) router.replace(`/repair/${requestId}/review`);
   }, [item, requestId, router]);
 
-  if (!item?.analysis) {
+  if (!item?.analysis || !currentQuestion || !questions) {
     return (
       <main className="brief-shell analysis-review-page agent-flow-page">
-        <div className="requests-empty">Request not found.</div>
+        <div className="requests-empty" role="status">{sync.loading ? "Loading your repair brief…" : sync.error ?? (item?.analysis ? "Opening your brief…" : "Request not found.")}</div>
       </main>
     );
   }
 
-  const request = item;
-  const { analysis: currentAnalysis, id, description, category_hint, clarification_history, evidence } = item;
-  const questions = currentAnalysis.missing_questions;
-  const currentQuestion = questions[questionIndex];
+  const { analysis: currentAnalysis, description, evidence } = item;
   const currentAnswer = answers[questionIndex] ?? "";
 
-  async function submitAnswers() {
-    setBusy(true);
-    setError("");
-    const newAnswers = questions.map((question, index) => ({ question, answer: (answers[index] ?? "").trim() }));
-    const history = [...(clarification_history ?? []), ...newAnswers];
-
+  function saveAnswerDraft(nextAnswers: Record<number, string>, nextIndex: number) {
+    if (!draftKey) return;
     try {
-      const analysis = await postRepair<ProblemAnalysis>("/api/clarify", {
-        request_id: id,
-        property: localStore.selectedProperty(),
-        description,
-        category_hint,
-        existing_problem_brief: currentAnalysis.problem_brief,
-        clarification_history: history,
-        clarification: newAnswers.map(({ question, answer }) => `${question}: ${answer}`).join("\n"),
-      }, "We couldn't update the brief.");
-      const next: RepairRequest = {
-        ...request,
-        analysis,
-        clarification_history: history,
-        status: analysis.is_complete ? "review" : "collecting_info",
-      };
-      localStore.saveRequest(next);
-      if (analysis.is_complete) {
-        router.replace(`/repair/${id}/review`);
-        return;
-      }
-      setItem(next);
-      setAnswers({});
-      setQuestionIndex(0);
-      setBusy(false);
-    } catch (error) {
-      setBusy(false);
-      setError(error instanceof Error ? error.message : "We couldn't update the brief.");
+      sessionStorage.setItem(draftKey, JSON.stringify({ version: briefVersion, answers: nextAnswers, index: nextIndex } satisfies DraftAnswers));
+    } catch {
+      // Keep the live form editable even when browser storage is disabled or full.
     }
   }
 
-  function continueQuestion(event: React.FormEvent) {
+  function showQuestion(index: number) {
+    setQuestionIndex(index);
+    saveAnswerDraft(answers, index);
+  }
+
+  async function submitAnswers() {
+    if (!questions || inFlight.current) return;
+    inFlight.current = true;
+    setBusy(true);
+    setError("");
+    const newAnswers = questions.map((question, index) => ({ question, answer: (answers[index] ?? "").trim() }));
+
+    try {
+      const next = await clarifyAnalysis(localStore, requestId, newAnswers);
+      if (draftKey) {
+        try { sessionStorage.removeItem(draftKey); } catch { /* The operation result is already saved. */ }
+      }
+      if (next.destination === "clarify") {
+        setAnswers({});
+        setQuestionIndex(0);
+      } else router.replace(`/repair/${requestId}/${next.destination}`);
+    } catch (error) {
+      setError(error instanceof Error ? error.message : "We couldn't update the brief.");
+    } finally {
+      setBusy(false);
+      inFlight.current = false;
+    }
+  }
+
+  function continueQuestion(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!currentAnswer.trim() || busy) return;
+    if (!questions || !currentAnswer.trim() || inFlight.current) return;
     if (questionIndex < questions.length - 1) {
-      setQuestionIndex((index) => index + 1);
+      showQuestion(questionIndex + 1);
       return;
     }
     void submitAnswers();
@@ -97,12 +146,15 @@ export function ClarificationForm({ requestId }: { requestId: string }) {
   return (
     <main className="brief-shell analysis-review-page agent-flow-page clarification-page">
       <div className="clarification-background" aria-hidden="true">
-        <RepairIntakeMessage description={description} photos={evidence.photos} imageAlt="" />
+        <RepairIntakeMessage requestId={requestId} description={description} photos={evidence.photos} imageAlt="" />
         <ProblemBriefCard variant="analysis" brief={currentAnalysis.problem_brief} photos={evidence.photos} />
       </div>
 
-      <div className="clarification-overlay">
-        <form className="clarification-sheet" onSubmit={continueQuestion} role="dialog" aria-modal="true" aria-labelledby="clarification-question">
+      <dialog className="clarification-overlay" ref={dialogRef} aria-labelledby="clarification-question" onCancel={(event) => {
+        event.preventDefault();
+        if (!inFlight.current) router.push("/requests");
+      }}>
+        <form className="clarification-sheet" onSubmit={continueQuestion}>
           <div className="clarification-handle" aria-hidden />
           <div className="clarification-sheet-head">
             <div>
@@ -113,21 +165,25 @@ export function ClarificationForm({ requestId }: { requestId: string }) {
           </div>
 
           <section className="clarification-question-wrap" key={currentQuestion}>
-            <h1 id="clarification-question">{currentQuestion}</h1>
+            <h1 id="clarification-question" tabIndex={-1} ref={questionRef}>{currentQuestion}</h1>
             <p>Answer only what you know. A short response is enough.</p>
-            <textarea autoFocus aria-label="Your answer" placeholder="Type your answer..." maxLength={MAX_CLARIFICATION_ANSWER_LENGTH} value={currentAnswer} onChange={(event) => setAnswers((current) => ({ ...current, [questionIndex]: event.target.value }))} />
+            <textarea aria-label="Your answer" placeholder="Type your answer..." maxLength={MAX_CLARIFICATION_ANSWER_LENGTH} disabled={busy} value={currentAnswer} onChange={(event) => {
+              const next = { ...answers, [questionIndex]: event.target.value };
+              setAnswers(next);
+              saveAnswerDraft(next, questionIndex);
+            }} />
+            {error && <div className="clarification-error"><p role="alert">{error}</p><button className="secondary-btn" type="button" onClick={() => router.replace(`/repair/${requestId}/review`)}>Review current brief</button></div>}
           </section>
 
-          {error && <div className="clarification-error"><p role="alert">{error}</p><button className="secondary-btn" type="button" onClick={() => router.replace(`/repair/${requestId}/review`)}>Review current brief</button></div>}
           <div className="clarification-actions">
-            {questionIndex > 0 && <button className="clarification-back" type="button" onClick={() => setQuestionIndex((index) => index - 1)}><ArrowLeft size={17} /> Back</button>}
+            {questionIndex > 0 && <button className="clarification-back" type="button" disabled={busy} onClick={() => showQuestion(questionIndex - 1)}><ArrowLeft size={17} /> Back</button>}
             <button className="clarification-continue" type="submit" disabled={!currentAnswer.trim() || busy}>
               {busy ? "Updating..." : questionIndex === questions.length - 1 ? "Update brief" : "Continue"}
               {!busy && <ArrowRight size={17} />}
             </button>
           </div>
         </form>
-      </div>
+      </dialog>
     </main>
   );
 }

@@ -10,8 +10,6 @@
 .brief-ready { display: flex; align-items: center; gap: 5px; margin: 2px 0 8px; color: #22c55e; font-size: 12px; font-weight: 500; }
 .brief-overview h1 { font: 700 24px/1.12 Inter, "DM Sans", sans-serif; letter-spacing: -.48px; text-transform: capitalize; }
 .brief-location { display: flex; align-items: center; gap: 4px; margin: 6px 0 0; color: #888; font-size: 12px; }
-.brief-photo { width: 97px; height: 97px; overflow: hidden; flex: 0 0 auto; border-radius: 14px; background: #d9d9d9; }
-.brief-photo img, .input-photo img { display: block; width: 100%; height: 100%; object-fit: cover; }
 .brief-summary { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; padding: 0 6px 24px; }
 .brief-summary > div { display: flex; min-width: 0; min-height: 55px; align-items: center; gap: 8px; padding: 10px 12px; border-radius: 12px; color: #777; background: #eeecea; }
 .brief-summary span, .estimate-grid div { display: grid; min-width: 0; gap: 2px; }
@@ -24,7 +22,6 @@
 .icon-heading { justify-content: flex-start; }
 .icon-heading > svg { color: #555; stroke-width: 1.8; }
 .input-content { display: flex; gap: 12px; padding-top: 12px; }
-.input-photo { width: 80px; height: 64px; overflow: hidden; flex: 0 0 auto; border-radius: 12px; background: #d0cdc8; }
 .input-details { min-width: 0; flex: 1; }
 .input-copy { display: flex; gap: 6px; color: #777; }
 .input-copy p { margin: 2px 0 0; color: #333; font-size: 12px; line-height: 1.6; overflow-wrap: anywhere; }
@@ -40,18 +37,31 @@
 .urgency i { width: 8px; height: 8px; border-radius: 100%; background: #f59e0b; }
 .urgency i.high { background: #ef4444; }
 .urgency i.low { background: #22c55e; }
-.work-content { display: flex; justify-content: space-between; gap: 15px; padding-top: 12px; }
-.work-content ul { margin: 0; padding: 0 0 0 14px; color: #333; font-size: 12px; line-height: 1.85; }
-.trade { display: grid; flex: 0 0 auto; align-content: start; justify-items: end; gap: 4px; }
+.work-content { display: grid; gap: 10px; padding-top: 12px; }
+.report-work { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.65; }
+.work-content .report-work { color: #333; font-size: 13px; }
+.trade { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
 .trade span { padding: 4px 12px; border-radius: 99px; color: #555; background: #eeecea; font-size: 12px; font-weight: 500; }
 .estimate-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; padding-top: 12px; }
 .estimate-grid strong { color: #111; font-size: 14px; line-height: 1.35; overflow-wrap: anywhere; }
 .estimate-note { display: flex; gap: 8px; margin: 14px 0 0; padding: 10px 12px; border-radius: 12px; color: #888; background: #f0ede8; font-size: 12px; line-height: 1.6; }
 .estimate-note svg { flex: 0 0 auto; margin-top: 2px; color: #999; }
 .brief-actions { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; padding: 8px 6px 32px; }
-.brief-actions button { display: inline-flex; height: 52px; align-items: center; justify-content: center; gap: 8px; border-radius: 16px; font-weight: 500; cursor: pointer; }
+.brief-actions :is(a, button) { display: inline-flex; min-height: 52px; align-items: center; justify-content: center; gap: 8px; padding: 6px 9px; border-radius: 16px; font-weight: 500; text-align: center; cursor: pointer; }
 .save-request { border: 1px solid #ddd8d2; color: #333; background: #eeecea; }
 .export-brief { border: 1px solid #203a5f; color: #fff; background: #203a5f; }
+.contractor-view-link { grid-column: 1 / -1; border: 1px solid #ddd8d2; }
+.evidence-gallery { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+.evidence-photo-button { display: block; padding: 0; border: 0; border-radius: 10px; background: transparent; cursor: pointer; }
+.evidence-thumbnail { display: block; width: 100px; height: 84px; border-radius: 10px; object-fit: cover; background: #eeecea; }
+.evidence-retry { border: 1px solid #ddd8d2; color: #333; font-size: 12px; cursor: pointer; }
+.evidence-retry:disabled { cursor: default; }
+.brief-location, .assessment-field, .estimate-note { overflow-wrap: anywhere; }
+.pricing-sources { font-size: 12px; line-height: 1.5; overflow-wrap: anywhere; }
+.pricing-sources ul { padding-left: 18px; }
+.pricing-sources a { color: #203a5f; text-decoration: underline; }
+
+.brief-ready svg, .brief-location svg, .observations svg, .brief-actions svg { flex-shrink: 0; }
 
 @media (max-width: 359px) {
   .result-brief-page { padding-right: 12px; padding-left: 12px; }

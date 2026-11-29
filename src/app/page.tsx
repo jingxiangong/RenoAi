@@ -3,5 +3,5 @@ import { auth } from "@/auth";
 
 export default async function Page() {
   const session = await auth();
-  redirect(session?.user ? "/home" : "/login");
+  redirect(session?.googleSubject ? "/home" : "/login");
 }

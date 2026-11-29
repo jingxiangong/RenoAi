@@ -2,3 +2,28 @@
 
 .secondary-btn { display: inline-flex; min-height: 46px; align-items: center; justify-content: center; gap: 8px; padding: 11px 16px; border-radius: 14px; font-weight: 700; text-align: center; cursor: pointer; }
 .secondary-btn { border: 1px solid var(--line); color: var(--ink); background: white; }
+
+.account-sync-notice {
+  position: fixed;
+  z-index: 110;
+  top: max(8px, env(safe-area-inset-top));
+  left: 50%;
+  transform: translateX(-50%);
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: max-content;
+  max-width: calc(100% - 24px);
+  padding: 8px 12px;
+  border-radius: 8px;
+  color: #382607;
+  background: #fff3d4;
+  border: 1px solid #e0c17e;
+  font-size: 14px;
+}
+.account-sync-notice button {
+  color: inherit;
+  font: inherit;
+  font-weight: 600;
+  text-decoration: underline;
+}

@@ -6,7 +6,10 @@
 .page-head > div { display: grid; gap: 8px; }
 .page-head h1 { font-size: clamp(36px, 11vw, 46px); }
 .page-head .secondary-btn { width: 100%; }
+.contractor-head .muted { margin: 0; }
+.contractor-reference { overflow-wrap: anywhere; }
 .card { padding: 18px; border: 1px solid var(--line); border-radius: 19px; background: var(--card); }
+.card .report-work { margin-top: 8px; }
 .stack { display: grid; gap: 12px; }
 .two-col { display: grid; gap: 12px; }
 .detail-list { display: grid; gap: 1px; overflow: hidden; border: 1px solid var(--line); border-radius: 17px; background: var(--line); }

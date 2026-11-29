@@ -1,21 +1,11 @@
-import type { Property } from "@/schemas/property.schema";
-import type { ProblemAnalysis } from "@/schemas/problem-brief.schema";
-import type { MediaItem, ProjectBrief, RequestStatus } from "@/schemas/project-brief.schema";
+import { z } from "zod";
+import { PropertySchema, type Property } from "@/schemas/property.schema";
+import {
+  RecordIdSchema, RecordRevisionSchema, RepairRequestSchema,
+  type RepairRequest, type RepairRequestInput,
+} from "@/schemas/repair-request.schema";
 
-export type ClarificationAnswer = { question: string; answer: string };
-
-export type RepairRequest = {
-  id: string;
-  property_id: string;
-  description: string;
-  category_hint?: string;
-  status: RequestStatus;
-  created_at: string;
-  analysis?: ProblemAnalysis;
-  clarification_history?: ClarificationAnswer[];
-  project?: ProjectBrief;
-  evidence: { photos: MediaItem[]; videos: MediaItem[] };
-};
+export type { ClarificationAnswer, RepairRequest } from "@/schemas/repair-request.schema";
 
 export const demoProperty: Property = {
   id: "property_demo",
@@ -26,141 +16,531 @@ export const demoProperty: Property = {
   created_at: new Date().toISOString(),
 };
 
-type RecordKind = "property" | "request";
-type CloudMutation =
-  | { kind: "property"; data: Property }
-  | { kind: "request"; data: RepairRequest }
-  | { kind: RecordKind; id: string };
+const VersionedPropertySchema = PropertySchema.extend({ revision: RecordRevisionSchema.default(0) });
+type VersionedProperty = z.output<typeof VersionedPropertySchema>;
 
-function mergeCloud<T extends { id: string }>(local: T[], cloud: T[], editedIds: Set<string>) {
-  const incoming = cloud.filter((item) => !editedIds.has(item.id));
-  const incomingIds = new Set(incoming.map((item) => item.id));
-  return [...incoming, ...local.filter((item) => !incomingIds.has(item.id))];
+const MutationFields = {
+  id: RecordIdSchema,
+  baseRevision: RecordRevisionSchema,
+  mutationId: z.uuid(),
+  attempted: z.boolean(),
+  error: z.string().optional(),
+  removedElsewhere: z.boolean().optional(),
+};
+const PendingMutationSchema = z.discriminatedUnion("kind", [
+  z.object({ ...MutationFields, kind: z.literal("property"), data: VersionedPropertySchema.optional() }),
+  z.object({ ...MutationFields, kind: z.literal("request"), data: RepairRequestSchema.optional() }),
+]);
+type PendingMutation = z.output<typeof PendingMutationSchema>;
+type RecordKind = PendingMutation["kind"];
+
+const TombstoneSchema = z.object({
+  kind: z.enum(["property", "request"]), id: RecordIdSchema, revision: RecordRevisionSchema,
+});
+
+type DiskState = {
+  version: 1;
+  properties: VersionedProperty[];
+  requests: RepairRequest[];
+  pending: PendingMutation[];
+  removed: z.output<typeof TombstoneSchema>[];
+  cloudBacked?: boolean;
+};
+
+export type SyncState = {
+  mode: "loading" | "local" | "cloud" | "unavailable";
+  loading: boolean;
+  error: string | null;
+  pending: number;
+  skipped: number;
+  staleAccount: boolean;
+};
+
+const CloudSnapshotSchema = z.discriminatedUnion("mode", [
+  z.object({ mode: z.literal("local") }),
+  z.object({
+    mode: z.literal("cloud"),
+    complete: z.boolean(),
+    skipped: z.number().int().nonnegative(),
+    properties: z.array(z.unknown()),
+    requests: z.array(z.unknown()),
+  }),
+]);
+
+const ACCOUNT_API_TIMEOUT_MS = 15_000;
+
+const mutationIdentity = (change: { kind: RecordKind; id: string }) => `${change.kind}:${change.id}`;
+
+function parseList<Schema extends z.ZodType>(schema: Schema, value: unknown): z.output<Schema>[] {
+  if (!Array.isArray(value)) return [];
+  return value.flatMap((item) => {
+    const parsed = schema.safeParse(item);
+    return parsed.success ? [parsed.data] : [];
+  });
 }
 
-function updateList<T extends { id: string }>(list: T[], item: T) {
-  return [item, ...list.filter((existing) => existing.id !== item.id)];
+function upsert<T extends { id: string }>(records: T[], record: T) {
+  return [record, ...records.filter((item) => item.id !== record.id)];
 }
 
-export function createLocalStore(scope: string | null) {
+function reconcile<T extends { id: string; revision: number }>(
+  before: T[], current: T[], incoming: T[], complete: boolean,
+) {
+  const known = new Map(current.map((item) => [item.id, item]));
+  const incomingIds = new Set(incoming.map(({ id }) => id));
+  const beforeRevisions = new Map(before.map(({ id, revision }) => [id, revision]));
+  const retained = current.filter((item) => {
+    if (incomingIds.has(item.id)) return false;
+    return !complete || item.revision > (beforeRevisions.get(item.id) ?? -1);
+  });
+  return [...incoming.map((item) => {
+    const previous = known.get(item.id);
+    return previous && previous.revision > item.revision ? previous : item;
+  }), ...retained];
+}
+
+function sameRequest(first: RepairRequest, second: RepairRequest) {
+  return JSON.stringify(first) === JSON.stringify(second);
+}
+
+export function createLocalStore(scope: string | null, verifiedLegacyScope?: string | null) {
   const prefix = `renoai.account.${scope}`;
-  const propertyKey = `${prefix}.properties`;
+  const diskKey = `${prefix}.v1`;
   const selectedPropertyKey = `${prefix}.selected-property`;
-  const requestKey = `${prefix}.requests`;
-  const edited = { property: new Set<string>(), request: new Set<string>() };
-  const pendingWrites = new Map<string, Promise<void>>();
+  const writes = new Map<string, Promise<void>>();
   let cloudSync: Promise<void> | undefined;
-  let synced = false;
+  let mode: SyncState["mode"] = scope ? "loading" : "unavailable";
+  let error: string | null = null;
+  let skipped = 0;
+  let invalidScope = false;
+  let loginEpoch = 0;
 
-  function read<T>(key: string, fallback: T): T {
-    if (!scope || typeof window === "undefined") return fallback;
+  function read(key: string): unknown {
+    if (!scope || typeof window === "undefined") return undefined;
     try {
-      return JSON.parse(localStorage.getItem(key) || "") as T;
+      return JSON.parse(localStorage.getItem(key) ?? "null");
     } catch {
-      return fallback;
+      return undefined;
     }
   }
 
-  function write<T>(key: string, value: T) {
-    if (scope) localStorage.setItem(key, JSON.stringify(value));
+  function readState(): DiskState {
+    const value = read(diskKey);
+    if (value && typeof value === "object" && "version" in value && value.version === 1) {
+      const disk = value as Record<string, unknown>;
+      return {
+        version: 1,
+        properties: parseList(VersionedPropertySchema, disk.properties),
+        requests: parseList(RepairRequestSchema, disk.requests),
+        pending: parseList(PendingMutationSchema, disk.pending),
+        removed: parseList(TombstoneSchema, disk.removed),
+        cloudBacked: disk.cloudBacked === true,
+      };
+    }
+    return {
+      version: 1,
+      properties: parseList(VersionedPropertySchema, read(`${prefix}.properties`)),
+      requests: parseList(RepairRequestSchema, read(`${prefix}.requests`)),
+      pending: [],
+      removed: [],
+    };
   }
 
   function notify() {
-    if (scope) window.dispatchEvent(new Event("renoai:change"));
+    if (scope && typeof window !== "undefined") window.dispatchEvent(new Event("renoai:change"));
   }
 
-  function queueCloudMutation(change: CloudMutation) {
-    if (!scope) return;
+  function markAccountChanged() {
+    invalidScope = true;
+    loginEpoch++;
+    mode = "unavailable";
+    error = "Your signed-in account changed. Reload this page to continue.";
+    notify();
+  }
 
-    const saving = "data" in change;
-    const id = saving ? change.data.id : change.id;
-    // A late cloud read must preserve both local edits and local deletions.
-    if (!synced) edited[change.kind].add(id);
+  function write(key: string, value: unknown) {
+    if (!scope || invalidScope) return false;
+    try {
+      localStorage.setItem(key, JSON.stringify(value));
+      return true;
+    } catch {
+      error = "Could not save changes on this device. Free some browser storage and try again.";
+      notify();
+      return false;
+    }
+  }
 
-    const key = `${change.kind}:${id}`;
-    const send = async () => {
-      try {
-        const response = await fetch("/api/data", {
-          method: saving ? "POST" : "DELETE",
-          headers: { "Content-Type": "application/json", "x-reno-cache-scope": scope },
-          body: JSON.stringify(change),
-        });
-        if (!response.ok && response.status !== 401) console.error("Cloud save failed", response.status);
-      } catch (error) {
-        console.error("Cloud save failed", error);
+  function persist(state: DiskState) {
+    if (!write(diskKey, state)) return false;
+    notify();
+    return true;
+  }
+
+  function view() {
+    const state = readState();
+    if (invalidScope) return { properties: [], requests: [] };
+    const properties = new Map(state.properties.map((record) => [record.id, record]));
+    const requests = new Map(state.requests.map((record) => [record.id, record]));
+    for (const change of state.pending) {
+      if (change.kind === "property") {
+        if (change.data && !change.removedElsewhere) properties.set(change.id, change.data);
+        else properties.delete(change.id);
+      } else {
+        if (change.data && !change.removedElsewhere) requests.set(change.id, change.data);
+        else requests.delete(change.id);
       }
-    };
-
-    // Serialize changes to the same record so slower writes cannot undo newer ones.
-    const previous = pendingWrites.get(key);
-    const pending = previous ? previous.then(send) : send();
-    pendingWrites.set(key, pending);
-    void pending.then(() => {
-      if (pendingWrites.get(key) === pending) pendingWrites.delete(key);
-    });
+    }
+    return { properties: [...properties.values()], requests: [...requests.values()] };
   }
 
-  const properties = () => read<Property[]>(propertyKey, []);
-  const requests = () => read<RepairRequest[]>(requestKey, []);
+  function properties() { return view().properties; }
+  function requests() { return view().requests; }
+  function property(id: string) { return properties().find((item) => item.id === id); }
+  function request(id: string) { return requests().find((item) => item.id === id); }
 
-  function syncFromCloud() {
-    if (!scope || synced) return Promise.resolve();
-    cloudSync ??= fetch("/api/data", { headers: { "x-reno-cache-scope": scope } })
+  function syncState(): SyncState {
+    const state = readState();
+    return {
+      mode,
+      loading: mode === "loading",
+      pending: state.pending.length,
+      error: error ?? state.pending.find((change) => change.error)?.error ?? null,
+      skipped,
+      staleAccount: invalidScope,
+    };
+  }
+
+  function enqueue(change: PendingMutation) {
+    if (!scope || invalidScope) return false;
+    const state = readState();
+    if (state.removed.some((item) => mutationIdentity(item) === mutationIdentity(change))) return false;
+    if (mode === "local" || mode === "cloud") error = null;
+    if (mode === "local") {
+      const revision = change.baseRevision + 1;
+      if (change.kind === "property") {
+        state.properties = change.data ? upsert(state.properties, { ...change.data, revision }) :
+          state.properties.filter((item) => item.id !== change.id);
+      } else {
+        state.requests = change.data ? upsert(state.requests, { ...change.data, revision }) :
+          state.requests.filter((item) => item.id !== change.id);
+      }
+      if (!change.data) state.removed.push({ kind: change.kind, id: change.id, revision });
+      return persist(state);
+    }
+    const key = mutationIdentity(change);
+    state.pending = state.pending.filter((previous) => previous.attempted || mutationIdentity(previous) !== key);
+    state.pending.push(change);
+    if (!persist(state)) return false;
+    if (mode === "cloud") void flush(key);
+    else void syncFromCloud();
+    return true;
+  }
+
+  function adoptLegacyDemo(state: DiskState) {
+    if (!verifiedLegacyScope || verifiedLegacyScope === scope || read(diskKey)) return;
+    if (state.properties.length || state.requests.length || state.pending.length) return;
+
+    const oldPrefix = `renoai.account.${verifiedLegacyScope}`;
+    const claimKey = `${oldPrefix}.adopted-by`;
+    if (read(claimKey)) return;
+    const properties = parseList(VersionedPropertySchema, read(`${oldPrefix}.properties`));
+    const requests = parseList(RepairRequestSchema, read(`${oldPrefix}.requests`))
+      .filter(({ evidence }) => !evidence.photos.length && !evidence.videos.length);
+    if ((!properties.length && !requests.length) || !write(claimKey, scope)) return;
+
+    state.properties = properties;
+    state.requests = requests;
+  }
+
+  function settleLocally(state: DiskState) {
+    const current = view();
+    for (const change of state.pending) {
+      if (!change.data) state.removed.push({ kind: change.kind, id: change.id, revision: change.baseRevision + 1 });
+    }
+    state.properties = current.properties;
+    state.requests = current.requests;
+    state.pending = [];
+  }
+
+  function handleFailedWrite(operation: PendingMutation, message: string, status?: string) {
+    const state = readState();
+    const current = state.pending.find((item) => item.mutationId === operation.mutationId);
+    if (!current) return;
+    if (status === "property_in_use") {
+      state.pending = state.pending.filter((item) => item.mutationId !== operation.mutationId);
+      error = message;
+    } else {
+      current.error = message;
+      if (status === "deleted") {
+        for (const item of state.pending) {
+          if (mutationIdentity(item) === mutationIdentity(current)) item.removedElsewhere = true;
+        }
+      }
+    }
+    persist(state);
+  }
+
+  function acceptMutation(operation: PendingMutation, revision: number, result: unknown) {
+    const state = readState();
+    const index = state.pending.findIndex(({ mutationId }) => mutationId === operation.mutationId);
+    if (index < 0) return;
+    const key = mutationIdentity(operation);
+    const next = state.pending.slice(index + 1).find((item) => mutationIdentity(item) === key);
+    if (operation.kind === "property") {
+      if (operation.data) {
+        const item = VersionedPropertySchema.parse(result);
+        const current = state.properties.find(({ id }) => id === item.id);
+        if (!current || item.revision >= current.revision) state.properties = upsert(state.properties, item);
+      } else {
+        state.properties = state.properties.filter((item) => item.id !== operation.id || item.revision > revision);
+      }
+    } else if (operation.data) {
+      const item = RepairRequestSchema.parse(result);
+      const current = state.requests.find(({ id }) => id === item.id);
+      if (!current || item.revision >= current.revision) state.requests = upsert(state.requests, item);
+    } else {
+      state.requests = state.requests.filter((item) => item.id !== operation.id || item.revision > revision);
+    }
+    if (!operation.data) state.removed.push({ kind: operation.kind, id: operation.id, revision });
+    if (next) {
+      next.baseRevision = revision;
+      if (next.data) next.data.revision = revision;
+    }
+    state.pending.splice(index, 1);
+    if (!persist(state)) throw new Error("The server saved this change, but device storage is unavailable.");
+  }
+
+  async function send(operation: PendingMutation) {
+    // Commit the attempt before the fetch so a refresh retries with the same mutation ID.
+    const state = readState();
+    const current = state.pending.find((item) => item.mutationId === operation.mutationId);
+    if (!current || invalidScope) return false;
+    current.attempted = true;
+    if (!persist(state)) return false;
+
+    const { kind, id, baseRevision, mutationId, data } = current;
+    try {
+      const response = await fetch("/api/data", {
+        method: data ? "POST" : "DELETE",
+        headers: { "Content-Type": "application/json", "x-reno-cache-scope": scope! },
+        body: JSON.stringify({ kind, id, baseRevision, mutationId, data }),
+        signal: AbortSignal.timeout(ACCOUNT_API_TIMEOUT_MS),
+      });
+      const result = await response.json();
+      if (!response.ok) {
+        if (response.status === 401 || (response.status === 409 && !result.status)) {
+          markAccountChanged();
+        } else {
+          handleFailedWrite(current, result.error ?? "Cloud save failed. Try again.", result.status);
+        }
+        return false;
+      }
+      acceptMutation(current, RecordRevisionSchema.parse(result.revision), result.data);
+      return true;
+    } catch {
+      handleFailedWrite(current, "Cloud save failed. Try again when you are online.");
+      return false;
+    }
+  }
+
+  function flush(key: string) {
+    const active = writes.get(key);
+    if (active) return active;
+    const pending = Promise.resolve().then(async () => {
+      while (mode === "cloud" && !invalidScope) {
+        const state = readState();
+        const operation = state.pending.find((item) => mutationIdentity(item) === key);
+        if (!operation || operation.removedElsewhere) return;
+        if (operation.kind === "request" && operation.data) {
+          const propertyId = operation.data.property_id;
+          const propertyWritePending = (item: PendingMutation) => item.kind === "property" && item.id === propertyId && item.data;
+          if (state.pending.some(propertyWritePending)) await flush(`property:${propertyId}`);
+          if (readState().pending.some(propertyWritePending)) {
+            handleFailedWrite(operation, "Save the repair's home before syncing this repair.");
+            return;
+          }
+        }
+        if (!await send(operation)) return;
+      }
+    }).finally(() => { writes.delete(key); });
+    writes.set(key, pending);
+    return pending;
+  }
+
+  function flushAll() {
+    return Promise.all([...new Set(readState().pending.map(mutationIdentity))].map(flush));
+  }
+
+  function syncFromCloud(reload = false) {
+    if (cloudSync) return cloudSync;
+    if (!scope || (!reload && (mode === "cloud" || mode === "local"))) return Promise.resolve();
+    const before = readState();
+    const startingEpoch = loginEpoch;
+    cloudSync = fetch("/api/data", {
+      headers: { "x-reno-cache-scope": scope },
+      cache: "no-store",
+      signal: AbortSignal.timeout(ACCOUNT_API_TIMEOUT_MS),
+    })
       .then(async (response) => {
-        if (response.status === 401 || response.status === 409) return;
-        if (!response.ok) throw new Error(`Cloud sync failed: ${response.status}`);
-        const cloud = await response.json() as { properties?: Property[]; requests?: RepairRequest[] };
-        write(propertyKey, mergeCloud(properties(), cloud.properties || [], edited.property));
-        write(requestKey, mergeCloud(requests(), cloud.requests || [], edited.request));
-        synced = true;
-        edited.property.clear();
-        edited.request.clear();
+        if (loginEpoch !== startingEpoch) return;
+        if (!response.ok) {
+          const body = await response.json().catch(() => null);
+          if (response.status === 401 || response.status === 409) {
+            markAccountChanged();
+            return;
+          }
+          throw new Error(body?.error ?? "Unable to load saved records. Try again.");
+        }
+        const snapshot = CloudSnapshotSchema.parse(await response.json());
+        if (loginEpoch !== startingEpoch) return;
+        const state = readState();
+        invalidScope = false;
+        error = null;
+        if (snapshot.mode === "local" && state.cloudBacked) throw new Error("Private cloud data is disabled. Pending changes were kept on this device.");
+        mode = snapshot.mode;
+        if (snapshot.mode === "cloud") {
+          state.cloudBacked = true;
+          const propertyList = parseList(VersionedPropertySchema, snapshot.properties);
+          const requestList = parseList(RepairRequestSchema, snapshot.requests);
+          const deleted = new Set(state.removed.map(mutationIdentity));
+          skipped = snapshot.skipped + snapshot.properties.length + snapshot.requests.length - propertyList.length - requestList.length;
+          const complete = snapshot.complete && skipped === 0;
+          state.properties = reconcile(before.properties, state.properties, propertyList, complete)
+            .filter(({ id }) => !deleted.has(`property:${id}`));
+          state.requests = reconcile(before.requests, state.requests, requestList, complete)
+            .filter(({ id }) => !deleted.has(`request:${id}`));
+        } else {
+          settleLocally(state);
+          adoptLegacyDemo(state);
+        }
+        persist(state);
+        if (mode === "cloud") await flushAll();
+      })
+      .catch((reason: unknown) => {
+        mode = "unavailable";
+        error = reason instanceof Error ? reason.message : "Unable to load saved records. Try again.";
         notify();
       })
-      .catch((error) => console.error("Cloud sync failed", error))
       .finally(() => { cloudSync = undefined; });
     return cloudSync;
   }
 
-  return {
-    properties,
-    requests,
-    request: (id: string) => requests().find((item) => item.id === id),
-    saveProperty(property: Property) {
-      write(selectedPropertyKey, property.id);
-      write(propertyKey, updateList(properties(), property));
-      queueCloudMutation({ kind: "property", data: property });
+  function selectedProperty() {
+    const available = properties();
+    const selected = read(selectedPropertyKey);
+    return available.find(({ id }) => id === selected) ?? available[0] ?? demoProperty;
+  }
+
+  function queue(kind: "property", id: string, baseRevision: number, data?: VersionedProperty): boolean;
+  function queue(kind: "request", id: string, baseRevision: number, data?: RepairRequest): boolean;
+  function queue(kind: RecordKind, id: string, baseRevision: number, data?: VersionedProperty | RepairRequest) {
+    const pending = PendingMutationSchema.safeParse({
+      kind, id, baseRevision, data, mutationId: crypto.randomUUID(), attempted: false,
+    });
+    return pending.success && enqueue(pending.data);
+  }
+
+  function saveRequest(input: RepairRequestInput, expected?: RepairRequest) {
+    const previous = request(input.id);
+    if (expected && (!previous || !sameRequest(previous, expected))) return false;
+    if ((!previous && input.revision) ||
+        (previous && (previous.property_id !== input.property_id ||
+        (input.revision !== undefined && previous.revision !== input.revision)))) return false;
+    const next = RepairRequestSchema.safeParse(input);
+    if (!next.success) {
+      error = "Check the repair details before saving.";
       notify();
+      return false;
+    }
+    return queue("request", next.data.id, previous?.revision ?? 0, next.data);
+  }
+
+  function propertyDeleteReason(id: string) {
+    if (!property(id)) return "This home is unavailable.";
+    if (requests().some(({ property_id }) => property_id === id)) {
+      return "A saved repair still uses this home. Delete its repair records first.";
+    }
+    if (readState().requests.some(({ property_id }) => property_id === id)) {
+      return "Wait for this home's repair deletions to sync before deleting it.";
+    }
+    return null;
+  }
+
+  return {
+    scope,
+    markAccountChanged,
+    properties,
+    property,
+    requests,
+    request,
+    saveProperty(input: Property) {
+      const previous = property(input.id);
+      const parsed = VersionedPropertySchema.safeParse({ ...input, revision: previous?.revision ?? 0 });
+      if (!parsed.success) {
+        error = "Check the home details before saving.";
+        notify();
+        return false;
+      }
+      if (!queue("property", input.id, parsed.data.revision, parsed.data)) return false;
+      write(selectedPropertyKey, input.id);
+      notify();
+      return true;
     },
     selectProperty(id: string) {
-      if (!properties().some((property) => property.id === id)) return;
-      write(selectedPropertyKey, id);
-      notify();
+      if (property(id) && write(selectedPropertyKey, id)) notify();
     },
+    propertyDeleteReason,
     deleteProperty(id: string) {
-      const next = properties().filter((property) => property.id !== id);
-      if (read(selectedPropertyKey, "") === id) {
-        write(selectedPropertyKey, next[0]?.id ?? "");
-      }
-      write(propertyKey, next);
-      queueCloudMutation({ kind: "property", id });
-      notify();
+      const reason = propertyDeleteReason(id);
+      if (reason) return reason;
+      const current = property(id);
+      if (!current || !queue("property", id, current.revision)) return "The deletion could not be saved on this device.";
+      return null;
     },
-    selectedProperty() {
-      const available = properties();
-      const selectedId = read(selectedPropertyKey, "");
-      return available.find((property) => property.id === selectedId) || available[0] || demoProperty;
-    },
-    saveRequest(request: RepairRequest) {
-      write(requestKey, updateList(requests(), request));
-      queueCloudMutation({ kind: "request", data: request });
-      notify();
-    },
+    selectedProperty,
+    saveRequest,
     deleteRequest(id: string) {
-      write(requestKey, requests().filter((item) => item.id !== id));
-      queueCloudMutation({ kind: "request", id });
-      notify();
+      const current = request(id);
+      if (current) return queue("request", id, current.revision);
+      return false;
+    },
+    async flushRequest(id: string) {
+      await syncFromCloud();
+      if (mode === "cloud") await flush(`request:${id}`);
+      const state = syncState();
+      const pending = readState().pending.find((item) => item.kind === "request" && item.id === id);
+      if (pending || (mode !== "cloud" && mode !== "local")) throw new Error(pending?.error ?? state.error ?? "Sync this repair before continuing.");
+      const record = request(id);
+      if (!record) throw new Error("This repair is unavailable.");
+      return record;
+    },
+    acceptServerRequest(input: unknown) {
+      const parsed = RepairRequestSchema.safeParse(input);
+      if (!parsed.success || invalidScope) return false;
+      const record = parsed.data;
+      const state = readState();
+      const current = state.requests.find(({ id }) => id === record.id);
+      if (!current || record.property_id !== current.property_id || record.revision < current.revision ||
+          state.pending.some((item) => item.kind === "request" && item.id === record.id)) return false;
+      if (record.revision === current.revision) return sameRequest(current, record);
+      state.requests = upsert(state.requests, record);
+      return persist(state);
     },
     syncFromCloud,
+    syncState,
+    retrySync: () => syncFromCloud(true),
+    subscribe(listener: () => void) {
+      function onStorage(event: StorageEvent) {
+        if (event.key === diskKey || event.key === selectedPropertyKey) listener();
+      }
+      window.addEventListener("renoai:change", listener);
+      window.addEventListener("storage", onStorage);
+      return () => {
+        window.removeEventListener("renoai:change", listener);
+        window.removeEventListener("storage", onStorage);
+      };
+    },
   };
 }
+
+export type LocalStore = ReturnType<typeof createLocalStore>;

@@ -1,22 +1,32 @@
 import { z } from "zod";
 
+export const MAX_BRIEF_FIELD_LENGTH = 500;
+export const MAX_BRIEF_PROBLEM_LENGTH = 2_000;
+export const MAX_CLARIFICATION_QUESTION_LENGTH = 500;
+export const MAX_CLARIFICATION_QUESTIONS = 4;
+const briefField = z.string().max(MAX_BRIEF_FIELD_LENGTH);
+
 export const ProblemBriefSchema = z.object({
-  request_id: z.string(),
-  property_id: z.string(),
-  property: z.string(),
-  location: z.string(),
-  affected_item: z.string(),
-  observed_problem: z.string(),
-  duration: z.string().optional(),
-  condition: z.string().optional(),
-  customer_goal: z.string(),
-  dynamic_details: z.record(z.union([z.string(), z.number(), z.boolean(), z.null()])),
+  request_id: z.string().min(1).max(128),
+  property_id: z.string().min(1).max(128),
+  property: z.string().max(100),
+  location: briefField,
+  affected_item: briefField,
+  observed_problem: z.string().max(MAX_BRIEF_PROBLEM_LENGTH),
+  duration: briefField.optional(),
+  condition: briefField.optional(),
+  customer_goal: briefField,
+  dynamic_details: z.record(
+    z.string().max(80),
+    z.union([briefField, z.number(), z.boolean(), z.null()]),
+  ).refine((details) => Object.keys(details).length <= 20, "Too many repair details"),
 });
 
 export const ProblemAnalysisSchema = z.object({
   problem_brief: ProblemBriefSchema,
   is_complete: z.boolean(),
-  missing_questions: z.array(z.string()).max(4),
+  missing_questions: z.array(z.string().trim().min(1).max(MAX_CLARIFICATION_QUESTION_LENGTH))
+    .max(MAX_CLARIFICATION_QUESTIONS),
 });
 
 export type ProblemBrief = z.infer<typeof ProblemBriefSchema>;

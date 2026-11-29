@@ -1,5 +1,10 @@
+type ErrorStatus = 400 | 401 | 404 | 409 | 413 | 429 | 502 | 503 | 504;
+
 export class RepairApiError extends Error {
-  constructor(readonly status: 400 | 429 | 502 | 503 | 504, message: string) {
+  readonly status: ErrorStatus;
+
+  constructor(status: ErrorStatus, message: string) {
     super(message);
+    this.status = status;
   }
 }

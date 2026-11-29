@@ -1,10 +1,13 @@
 import type { MediaItem } from "@/schemas/project-brief.schema";
+import { EvidencePhoto } from "../project/EvidencePhoto";
 
 export function RepairIntakeMessage({
+  requestId,
   description,
   photos,
   imageAlt = "Repair evidence",
 }: {
+  requestId: string;
   description: string;
   photos: MediaItem[];
   imageAlt?: string;
@@ -15,11 +18,11 @@ export function RepairIntakeMessage({
     <div className="analysis-user-message">
       {firstPhoto ? (
         <span className="analysis-message-photo">
-          <img src={firstPhoto.thumbnail_url || firstPhoto.storage_url} alt={imageAlt} />
+          <EvidencePhoto requestId={requestId} photo={firstPhoto} alt={imageAlt} />
           {remainingPhotos.length > 0 && <i>+{remainingPhotos.length}</i>}
         </span>
       ) : (
-        <span className="analysis-message-photo" aria-hidden />
+        null
       )}
       <p>{description}</p>
     </div>

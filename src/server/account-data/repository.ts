@@ -1,7 +1,9 @@
 import "server-only";
 
-import { removeEvidence } from "@/server/storage/evidence";
-import { createRenoSupabase } from "@/server/supabase";
+import { z } from "zod";
+import { PropertySchema } from "@/schemas/property.schema";
+import { RecordRevisionSchema, RepairRequestSchema } from "@/schemas/repair-request.schema";
+import { createRenoPrivateSupabase } from "@/server/supabase";
 
 export type AccountRecordKind = "property" | "request";
 
@@ -10,37 +12,106 @@ const recordTables = {
   request: "reno_requests",
 } satisfies Record<AccountRecordKind, string>;
 
+const VersionedPropertySchema = PropertySchema.extend({ revision: RecordRevisionSchema });
+
+type Row = { id: string; data: Record<string, unknown>; revision: number };
+
+function parseRecord<Schema extends z.ZodType>(
+  schema: Schema,
+  row: Row,
+): z.output<Schema> | null {
+  const parsed = schema.safeParse({ ...row.data, id: row.id, revision: row.revision });
+  return parsed.success ? parsed.data : null;
+}
+
+async function listRecords<Schema extends z.ZodType>(ownerId: string, kind: AccountRecordKind, schema: Schema) {
+  const client = createRenoPrivateSupabase();
+  const records: z.output<Schema>[] = [];
+  let lastId = "";
+  let skipped = 0;
+  const pageSize = 250;
+  while (true) {
+    const { data, error } = await client.from(recordTables[kind])
+      .select("id,data,revision")
+      .eq("owner_id", ownerId)
+      .is("deleted_at", null)
+      .gt("id", lastId)
+      .order("id")
+      .limit(pageSize)
+      .returns<Row[]>();
+    if (error) throw error;
+
+    for (const row of data) {
+      const record = parseRecord(schema, row);
+      if (record) records.push(record);
+      else skipped++;
+    }
+    if (data.length < pageSize) break;
+    lastId = data[data.length - 1].id;
+  }
+  return { records, skipped };
+}
+
+async function getRecord<Schema extends z.ZodType>(
+  ownerId: string, kind: AccountRecordKind, id: string, schema: Schema,
+) {
+  const { data, error } = await createRenoPrivateSupabase().from(recordTables[kind])
+    .select("id,data,revision")
+    .eq("owner_id", ownerId)
+    .eq("id", id)
+    .is("deleted_at", null)
+    .maybeSingle<Row>();
+  if (error) throw error;
+  return data ? parseRecord(schema, data) : null;
+}
+
 export async function listAccountRecords(ownerId: string) {
-  const supabase = createRenoSupabase(ownerId);
   const [properties, requests] = await Promise.all([
-    supabase.from(recordTables.property).select("data").eq("owner_id", ownerId).order("updated_at", { ascending: false }),
-    supabase.from(recordTables.request).select("data").eq("owner_id", ownerId).order("updated_at", { ascending: false }),
+    listRecords(ownerId, "property", VersionedPropertySchema),
+    listRecords(ownerId, "request", RepairRequestSchema),
   ]);
-  if (properties.error) throw properties.error;
-  if (requests.error) throw requests.error;
+  const skipped = properties.skipped + requests.skipped;
   return {
-    properties: (properties.data || []).map((row) => row.data),
-    requests: (requests.data || []).map((row) => row.data),
+    properties: properties.records.sort((a, b) => b.created_at.localeCompare(a.created_at)),
+    requests: requests.records.sort((a, b) => b.created_at.localeCompare(a.created_at)),
+    complete: true,
+    skipped,
   };
 }
 
-export async function saveAccountRecord(ownerId: string, kind: AccountRecordKind, data: { id: string }) {
-  const { error } = await createRenoSupabase(ownerId).from(recordTables[kind]).upsert(
-    { owner_id: ownerId, id: data.id, data, updated_at: new Date().toISOString() },
-    { onConflict: "owner_id,id" },
-  );
-  if (error) throw error;
+export function getAccountRequest(ownerId: string, id: string) {
+  return getRecord(ownerId, "request", id, RepairRequestSchema);
 }
 
-export async function deleteAccountRecord(ownerId: string, kind: AccountRecordKind, id: string) {
-  const supabase = createRenoSupabase(ownerId);
-  const table = recordTables[kind];
-  if (kind === "request") {
-    const existing = await supabase.from(table).select("data").eq("owner_id", ownerId).eq("id", id).maybeSingle();
-    if (existing.error) throw existing.error;
-    await removeEvidence(ownerId, existing.data?.data?.evidence);
-  }
+export function getAccountProperty(ownerId: string, id: string) {
+  return getRecord(ownerId, "property", id, VersionedPropertySchema);
+}
 
-  const { error } = await supabase.from(table).delete().eq("owner_id", ownerId).eq("id", id);
-  if (error) throw error;
+const MutationResponseSchema = z.discriminatedUnion("status", [
+  z.object({ status: z.literal("ok"), revision: RecordRevisionSchema, data: z.unknown().optional() }),
+  z.object({ status: z.enum(["conflict", "deleted", "invalid", "evidence", "property", "property_in_use"]) }),
+]);
+
+export async function mutateAccountRecord(ownerId: string, input: {
+  kind: AccountRecordKind;
+  id: string;
+  baseRevision: number;
+  mutationId: string;
+  data?: object;
+}) {
+  const { kind, id, baseRevision, mutationId, data } = input;
+  const result = await createRenoPrivateSupabase().rpc("reno_mutate_record", {
+    p_owner_id: ownerId,
+    p_kind: kind,
+    p_id: id,
+    p_base_revision: baseRevision,
+    p_mutation_id: mutationId,
+    p_delete: data === undefined,
+    p_data: data ?? null,
+  });
+  if (result.error) throw result.error;
+  const response = MutationResponseSchema.parse(result.data);
+  if (response.status !== "ok" || !data) return response;
+  const schema = kind === "request" ? RepairRequestSchema : VersionedPropertySchema;
+  return { ...response, data: schema.parse({ ...response.data as object, id, revision: response.revision }) };
 }

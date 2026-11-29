@@ -1,6 +1,8 @@
+/* eslint-disable @next/next/no-img-element -- Selected images are local blob previews. */
 import { useEffect, useRef, type RefObject } from "react";
-import { Plus, Video, X } from "lucide-react";
-import type { RepairAttachment } from "./repair-evidence";
+import { Plus, X } from "lucide-react";
+import { MAX_REPAIR_PHOTOS } from "@/lib/repair-limits";
+import { SUPPORTED_PHOTO_TYPES, type RepairAttachment } from "./repair-evidence";
 
 function AttachmentPreview({ file, onRemove, disabled }: {
   file: File;
@@ -8,7 +10,6 @@ function AttachmentPreview({ file, onRemove, disabled }: {
   disabled: boolean;
 }) {
   const imageRef = useRef<HTMLImageElement>(null);
-  const isPhoto = file.type.startsWith("image/");
 
   useEffect(() => {
     const image = imageRef.current;
@@ -20,9 +21,7 @@ function AttachmentPreview({ file, onRemove, disabled }: {
 
   return (
     <div className="composer-attachment">
-      {isPhoto
-        ? <img ref={imageRef} className="composer-thumb" alt={file.name} />
-        : <div className="composer-video"><Video aria-hidden size={22} /><span>Video</span></div>}
+      <img ref={imageRef} className="composer-thumb" alt={file.name} />
       <button
         className="composer-remove-attachment"
         type="button"
@@ -48,8 +47,8 @@ export function RepairAttachments({ attachments, disabled, inputRef, onAdd, onRe
       <button
         className="composer-add"
         type="button"
-        aria-label="Add photos or video"
-        disabled={disabled}
+        aria-label="Add photos"
+        disabled={disabled || attachments.length >= MAX_REPAIR_PHOTOS}
         onClick={() => inputRef.current?.click()}
       >
         <Plus size={25} strokeWidth={1.7} />
@@ -62,7 +61,7 @@ export function RepairAttachments({ attachments, disabled, inputRef, onAdd, onRe
         ref={inputRef}
         hidden
         type="file"
-        accept="image/*,video/*"
+        accept={SUPPORTED_PHOTO_TYPES.join(",")}
         multiple
         onChange={(event) => {
           onAdd(Array.from(event.target.files ?? []));

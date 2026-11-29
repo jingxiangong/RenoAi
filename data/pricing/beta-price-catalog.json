@@ -1,0 +1,538 @@
+{
+  "version": "sg-beta-2026-11-29.1",
+  "rows": [
+    {
+      "job_code": "DOOR_ALIGNMENT",
+      "trade": "Handyman",
+      "subtype": "Swing-door alignment",
+      "work_goal": "adjust",
+      "pricing_unit": "per door",
+      "scope": "Adjust one existing swing door using the existing hinges. Parts, planing, and frame repair are excluded.",
+      "items": [
+        "door",
+        "swing door",
+        "bedroom door",
+        "hinged door"
+      ],
+      "symptoms": [
+        "rubbing floor",
+        "door does not close",
+        "door will not close",
+        "door cannot close",
+        "door misaligned",
+        "door sagging",
+        "door sticking",
+        "door sticks"
+      ],
+      "exclusions": [
+        "sliding door",
+        "bifold door",
+        "bi fold door",
+        "cabinet door",
+        "wardrobe door",
+        "glass door",
+        "main door",
+        "front door",
+        "entrance door",
+        "fire rated",
+        "door closer",
+        "door handle",
+        "door lock",
+        "rotten",
+        "swollen",
+        "planing",
+        "termite",
+        "broken hinge",
+        "cracked hinge",
+        "frame damage",
+        "plane",
+        "trim",
+        "rebuild frame",
+        "steel door",
+        "steel frame",
+        "metal door",
+        "metal frame",
+        "automatic door",
+        "security door",
+        "gate",
+        "water damage",
+        "water damaged",
+        "frame rot",
+        "frame rotten",
+        "loose frame",
+        "damaged frame"
+      ],
+      "demo_range": [
+        50,
+        120
+      ],
+      "live": {
+        "range": [
+          60,
+          120
+        ],
+        "property_types": [
+          "HDB"
+        ],
+        "required_context": [
+          [
+            "bedroom door",
+            "bedroom"
+          ],
+          [
+            "swing door",
+            "hinged door",
+            "hinges",
+            "hinge",
+            "hinged"
+          ]
+        ],
+        "source_urls": [
+          "https://www.homeysg.com/services/door-repair-singapore/",
+          "https://rkec.sg/guides/hdb-door-repair-replacement-cost/"
+        ],
+        "checked_on": "2026-11-29",
+        "scope": "Align one existing standard hinged HDB bedroom door using the existing hinges. Parts, planing, and frame repair are excluded. Price is indicative and based on published provider ranges."
+      },
+      "recommendation_terms": [
+        "adjust door alignment",
+        "adjust the door alignment",
+        "adjust alignment",
+        "realign door",
+        "realign the door",
+        "align the door",
+        "adjust the hinges"
+      ]
+    },
+    {
+      "job_code": "DOOR_HINGE_REPAIR",
+      "trade": "Handyman",
+      "subtype": "Door hinge tightening",
+      "work_goal": "adjust",
+      "pricing_unit": "per door",
+      "scope": "Tighten or adjust the existing hinge on one swing door. Replacement hardware and frame repair are excluded.",
+      "items": [
+        "door",
+        "door hinge",
+        "hinge"
+      ],
+      "symptoms": [
+        "loose door hinge",
+        "door hinge loose",
+        "hinge is loose",
+        "squeaky door hinge",
+        "door sagging from hinge",
+        "hinge needs tightening",
+        "door hinge repair"
+      ],
+      "exclusions": [
+        "sliding door",
+        "bifold door",
+        "bi fold door",
+        "cabinet door",
+        "wardrobe door",
+        "glass door",
+        "main door",
+        "front door",
+        "entrance door",
+        "fire rated",
+        "door closer",
+        "broken hinge",
+        "cracked hinge",
+        "frame damage"
+      ],
+      "demo_range": [
+        45,
+        70
+      ],
+      "recommendation_terms": [
+        "tighten the hinge",
+        "tighten the door hinge",
+        "tighten the existing hinge",
+        "tighten the hinges",
+        "adjust the hinge"
+      ]
+    },
+    {
+      "job_code": "DOOR_HINGE_REPLACEMENT",
+      "trade": "Handyman",
+      "subtype": "Door hinge replacement",
+      "work_goal": "replace",
+      "pricing_unit": "per hinge",
+      "scope": "Replace one specified hinge on an existing swing door. Door leaf, frame, and additional hinges are excluded.",
+      "items": [
+        "door",
+        "door hinge",
+        "hinge"
+      ],
+      "symptoms": [
+        "broken door hinge",
+        "door hinge broken",
+        "damaged door hinge",
+        "replace door hinge",
+        "replace a door hinge",
+        "replace one door hinge",
+        "replace the door hinge",
+        "hinge cracked",
+        "door hinge replacement"
+      ],
+      "required_context": [
+        [
+          "one hinge",
+          "single hinge",
+          "one door hinge",
+          "single door hinge",
+          "1 hinge",
+          "1 door hinge"
+        ]
+      ],
+      "exclusions": [
+        "sliding door",
+        "bifold door",
+        "bi fold door",
+        "cabinet door",
+        "wardrobe door",
+        "glass door",
+        "main door",
+        "front door",
+        "entrance door",
+        "fire rated",
+        "door closer",
+        "frame damage",
+        "replace the door leaf",
+        "replace the entire door",
+        "replace the whole door",
+        "replace door leaf"
+      ],
+      "demo_range": [
+        50,
+        80
+      ],
+      "recommendation_terms": [
+        "replace one hinge",
+        "replace the hinge",
+        "replace the door hinge",
+        "replace the damaged hinge",
+        "replace the broken hinge"
+      ]
+    },
+    {
+      "job_code": "EXPOSED_PIPE_LEAK_REPAIR",
+      "trade": "Plumber",
+      "subtype": "Exposed pipe leak repair",
+      "work_goal": "repair",
+      "pricing_unit": "per leak",
+      "scope": "Repair one visible, accessible leak in an exposed water pipe. Opening walls or floors and pipe replacement are excluded.",
+      "items": [
+        "water pipe",
+        "exposed pipe",
+        "pipe"
+      ],
+      "symptoms": [
+        "exposed pipe leaking",
+        "pipe leak",
+        "pipe is leaking",
+        "pipe leaking water",
+        "water leaking from pipe",
+        "dripping pipe",
+        "visible pipe leak"
+      ],
+      "required_context": [
+        [
+          "exposed",
+          "visible",
+          "accessible"
+        ]
+      ],
+      "exclusions": [
+        "concealed",
+        "hidden",
+        "inside the wall",
+        "behind the wall",
+        "in the wall",
+        "inside wall",
+        "behind wall",
+        "under the floor",
+        "under floor",
+        "embedded",
+        "wall opening",
+        "repipe",
+        "repiping"
+      ],
+      "demo_range": [
+        120,
+        220
+      ],
+      "recommendation_terms": [
+        "repair the pipe leak",
+        "repair the visible leak",
+        "repair the exposed pipe leak",
+        "repair the exposed pipe",
+        "reseal the exposed connection"
+      ]
+    },
+    {
+      "job_code": "TAP_LEAK_REPAIR",
+      "trade": "Plumber",
+      "subtype": "Tap leak repair",
+      "work_goal": "repair",
+      "pricing_unit": "per tap",
+      "scope": "Repair one accessible tap leaking at the fixture. Hidden pipe work and replacing the tap are excluded.",
+      "items": [
+        "tap",
+        "faucet"
+      ],
+      "symptoms": [
+        "tap leaking",
+        "tap is leaking",
+        "faucet leaking",
+        "faucet is leaking",
+        "dripping tap",
+        "tap is dripping",
+        "tap keeps dripping",
+        "water leaking from tap",
+        "leaking faucet"
+      ],
+      "exclusions": [
+        "concealed",
+        "hidden",
+        "behind the wall",
+        "behind wall",
+        "corroded",
+        "cracked tap",
+        "cracked faucet"
+      ],
+      "demo_range": [
+        60,
+        120
+      ],
+      "recommendation_terms": [
+        "repair the tap leak",
+        "repair the faucet leak",
+        "reseal the tap",
+        "repair the leaking tap"
+      ]
+    },
+    {
+      "job_code": "TAP_REPLACEMENT",
+      "trade": "Plumber",
+      "subtype": "Like-for-like tap replacement",
+      "work_goal": "replace",
+      "pricing_unit": "per tap",
+      "scope": "Replace one standard tap at the existing connection. New connections, concealed plumbing, and specialty fittings are excluded.",
+      "items": [
+        "tap",
+        "faucet"
+      ],
+      "symptoms": [
+        "replace tap",
+        "replace the tap",
+        "replace a tap",
+        "replace faucet",
+        "replace the faucet",
+        "tap broken",
+        "tap is broken",
+        "faucet broken",
+        "tap replacement",
+        "tap leaking",
+        "tap is leaking",
+        "dripping tap",
+        "leaking tap"
+      ],
+      "exclusions": [
+        "concealed",
+        "hidden",
+        "behind the wall",
+        "behind wall",
+        "new connection",
+        "new outlet",
+        "specialty"
+      ],
+      "demo_range": [
+        80,
+        150
+      ],
+      "recommendation_terms": [
+        "replace the tap",
+        "replace tap",
+        "replace the faucet",
+        "replace faucet",
+        "replace the leaking tap"
+      ]
+    },
+    {
+      "job_code": "DOWNLIGHT_REPLACEMENT",
+      "trade": "Electrician",
+      "subtype": "Recessed downlight replacement",
+      "work_goal": "replace",
+      "pricing_unit": "per downlight",
+      "scope": "Replace one recessed downlight at its existing point. New wiring, a new point, and access equipment are excluded.",
+      "items": [
+        "downlight",
+        "down light",
+        "ceiling light",
+        "light fitting"
+      ],
+      "symptoms": [
+        "downlight not working",
+        "downlight is not working",
+        "replace downlight",
+        "replace the downlight",
+        "replace one downlight",
+        "replace a downlight",
+        "downlight broken",
+        "downlight is broken",
+        "change downlight",
+        "ceiling downlight replacement",
+        "downlight stopped working"
+      ],
+      "required_context": [
+        [
+          "downlight"
+        ]
+      ],
+      "exclusions": [
+        "new point",
+        "new light point",
+        "new wiring",
+        "new circuit",
+        "rewire",
+        "rewiring",
+        "driver repair",
+        "transformer repair",
+        "high ceiling",
+        "scaffold",
+        "hole cutting"
+      ],
+      "demo_range": [
+        70,
+        105
+      ],
+      "recommendation_terms": [
+        "replace the downlight",
+        "replace the recessed downlight",
+        "replace one downlight",
+        "replace downlight"
+      ]
+    },
+    {
+      "job_code": "CEILING_LIGHT_REPLACEMENT",
+      "trade": "Electrician",
+      "subtype": "Surface-mounted ceiling light replacement",
+      "work_goal": "replace",
+      "pricing_unit": "per fixture",
+      "scope": "Replace one surface-mounted ceiling fixture at its existing point. Recessed, pendant, or new-point work is excluded.",
+      "items": [
+        "ceiling light",
+        "light fitting",
+        "ceiling fixture"
+      ],
+      "symptoms": [
+        "ceiling light not working",
+        "ceiling light is not working",
+        "replace ceiling light",
+        "replace the ceiling light",
+        "replace one ceiling light",
+        "ceiling light broken",
+        "ceiling light is broken",
+        "ceiling light replacement",
+        "ceiling light stopped working"
+      ],
+      "required_context": [
+        [
+          "surface mounted",
+          "flush mount"
+        ]
+      ],
+      "exclusions": [
+        "downlight",
+        "recessed",
+        "pendant",
+        "chandelier",
+        "new point",
+        "new wiring",
+        "new circuit",
+        "rewire",
+        "rewiring",
+        "high ceiling"
+      ],
+      "demo_range": [
+        90,
+        120
+      ],
+      "recommendation_terms": [
+        "replace the ceiling light",
+        "replace the ceiling fixture",
+        "replace the surface mounted light",
+        "replace the surface mounted ceiling light"
+      ]
+    },
+    {
+      "job_code": "AIRCON_GENERAL_SERVICING",
+      "trade": "Air-conditioning technician",
+      "subtype": "Routine indoor air-conditioner servicing",
+      "work_goal": "service",
+      "pricing_unit": "per indoor unit",
+      "scope": "Service one indoor air-conditioning unit. Diagnostics, chemical cleaning, and outdoor unit work are excluded.",
+      "items": [
+        "aircon",
+        "air conditioner",
+        "air conditioning",
+        "fan coil",
+        "ac unit"
+      ],
+      "symptoms": [
+        "aircon servicing",
+        "air conditioner servicing",
+        "general aircon service",
+        "clean aircon",
+        "clean one aircon",
+        "service one aircon",
+        "service the aircon",
+        "routine aircon maintenance",
+        "aircon normal servicing"
+      ],
+      "required_context": [
+        [
+          "one aircon",
+          "single aircon",
+          "1 aircon",
+          "one air conditioner",
+          "single air conditioner",
+          "1 air conditioner",
+          "one ac unit",
+          "single ac unit",
+          "1 ac unit",
+          "one indoor unit",
+          "single indoor unit",
+          "1 indoor unit"
+        ]
+      ],
+      "exclusions": [
+        "chemical",
+        "overhaul",
+        "outdoor unit",
+        "condensate",
+        "leak",
+        "not cold",
+        "not cooling",
+        "warm air",
+        "not working",
+        "broken",
+        "refrigerant",
+        "gas top up"
+      ],
+      "demo_range": [
+        50,
+        80
+      ],
+      "recommendation_terms": [
+        "service the aircon",
+        "service the air conditioner",
+        "service one indoor unit",
+        "clean the indoor unit",
+        "routine maintenance of the indoor unit"
+      ]
+    }
+  ]
+}

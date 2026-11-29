@@ -2,6 +2,20 @@ import NextAuth from "next-auth";
 import { customFetch } from "@auth/core";
 import Google from "next-auth/providers/google";
 
+declare module "next-auth" {
+  interface Session {
+    googleSubject?: string;
+    googleEmailVerified?: boolean;
+  }
+}
+
+declare module "@auth/core/jwt" {
+  interface JWT {
+    googleSubject?: string;
+    googleEmailVerified?: boolean;
+  }
+}
+
 const googleFetch: typeof fetch = async (...args) => {
   try {
     return await fetch(...args);
@@ -36,5 +50,19 @@ export const { handlers, auth, signIn, signOut } = NextAuth({
   },
   session: {
     strategy: "jwt",
+  },
+  callbacks: {
+    jwt({ token, account, profile }) {
+      if (account?.provider === "google") {
+        token.googleSubject = account.providerAccountId;
+        token.googleEmailVerified = profile?.email_verified === true;
+      }
+      return token;
+    },
+    session({ session, token }) {
+      session.googleSubject = token.googleSubject;
+      session.googleEmailVerified = token.googleEmailVerified;
+      return session;
+    },
   },
 });

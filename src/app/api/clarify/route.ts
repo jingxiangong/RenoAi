@@ -1,9 +1,6 @@
 import { ClarificationInputSchema } from "@/server/repair/inputs";
 import { repairPost } from "@/server/repair/route-handler";
-import { createProblemAnalysis } from "@/server/repair/workflow";
+import { clarifyRepair } from "@/server/repair/workflow";
 
-export const POST = repairPost(
-  ClarificationInputSchema,
-  (input, email) => createProblemAnalysis(input, email, "clarify"),
-  "Unable to update problem brief.",
-);
+export const maxDuration = 60;
+export const POST = repairPost(ClarificationInputSchema, clarifyRepair, "Unable to update the repair brief.");

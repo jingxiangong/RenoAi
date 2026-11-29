@@ -13,6 +13,7 @@ export type MobileAccountUser = { name?: string | null; email?: string | null; i
 export function AccountAvatar({ user, className = "brief-avatar", href = "/settings" }: { user?: MobileAccountUser; className?: string; href?: string | null }) {
   const initial = user?.name?.trim().charAt(0).toUpperCase() || user?.email?.charAt(0).toUpperCase();
   const content = user?.image
+    // eslint-disable-next-line @next/next/no-img-element -- The provider avatar loads with no referrer and through no app cache.
     ? <img src={user.image} alt="" referrerPolicy="no-referrer" />
     : initial
       ? <span aria-hidden>{initial}</span>
@@ -28,6 +29,7 @@ export function MobileHeader({ user }: { user?: MobileAccountUser }) {
   const [property, setProperty] = useState<Property>();
   const [properties, setProperties] = useState<Property[]>([]);
   const [open, setOpen] = useState(false);
+  const [deleteError, setDeleteError] = useState("");
   const controlRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -36,9 +38,7 @@ export function MobileHeader({ user }: { user?: MobileAccountUser }) {
       setProperties(localStore.properties());
     };
     sync();
-    void localStore.syncFromCloud();
-    window.addEventListener("renoai:change", sync);
-    return () => window.removeEventListener("renoai:change", sync);
+    return localStore.subscribe(sync);
   }, [localStore]);
 
   useEffect(() => {
@@ -63,8 +63,13 @@ export function MobileHeader({ user }: { user?: MobileAccountUser }) {
   }
 
   function deleteProperty(item: Property) {
+    const reason = localStore.propertyDeleteReason(item.id);
+    if (reason) {
+      setDeleteError(reason);
+      return;
+    }
     if (!window.confirm(`Delete ${item.home_type} · ${item.name}? This cannot be undone.`)) return;
-    localStore.deleteProperty(item.id);
+    setDeleteError(localStore.deleteProperty(item.id) ?? "");
   }
 
   return (
@@ -75,7 +80,7 @@ export function MobileHeader({ user }: { user?: MobileAccountUser }) {
           type="button"
           aria-expanded={open}
           aria-controls="property-menu"
-          onClick={() => setOpen((value) => !value)}
+          onClick={() => { setDeleteError(""); setOpen((value) => !value); }}
         >
           <Home aria-hidden size={16} strokeWidth={1.8} />
           <span>{property ? `${property.home_type} · ${property.name}` : "My Home"}</span>
@@ -112,6 +117,7 @@ export function MobileHeader({ user }: { user?: MobileAccountUser }) {
                 );
               })}
             </div>
+            {deleteError && <p className="brief-property-menu-label" role="alert">{deleteError}</p>}
             <Link className="brief-add-property" href="/onboarding?mode=new" role="menuitem" onClick={() => setOpen(false)}>
               <span><Plus aria-hidden size={17} strokeWidth={1.8} /></span>
               Add property

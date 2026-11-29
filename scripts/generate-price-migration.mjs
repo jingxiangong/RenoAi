@@ -1,68 +1,51 @@
 import { readFileSync, writeFileSync } from "node:fs";
-import { fileURLToPath } from "node:url";
-import { dirname, join } from "node:path";
 
-const projectRoot = join(dirname(fileURLToPath(import.meta.url)), "..");
-const inputPath = join(projectRoot, "data", "pricing", "price-knowledge-base.json");
-const outputPath = join(projectRoot, "supabase", "migrations", "202608290002_price_knowledge.sql");
-const rows = JSON.parse(readFileSync(inputPath, "utf8"));
-
-const sqlString = (value) => `'${String(value).replaceAll("'", "''")}'`;
+const catalogFile = new URL("../data/pricing/beta-price-catalog.json", import.meta.url);
+const migrations = new URL("../supabase/migrations/", import.meta.url);
+const sqlString = (value) => `'${value.replaceAll("'", "''")}'`;
 const sqlArray = (values) => `array[${values.map(sqlString).join(", ")}]::text[]`;
 
-const values = rows.map((row, index) => `(
-  ${sqlString(row.job_code)},
-  ${index},
-  ${sqlArray(row.affected_item)},
-  ${sqlArray(row.keywords)},
-  ${Number(row.estimated_min_price)},
-  ${Number(row.estimated_max_price)},
-  ${sqlString(row.currency)}
-)`).join(",\n");
+export function renderPriceMigration(catalog) {
+  const liveRows = catalog.rows.filter(({ live }) => live).map((row) => `(
+    ${sqlString(catalog.version)}, ${sqlString(row.job_code)}, ${sqlString(row.trade)},
+    ${sqlString(row.subtype)}, ${sqlString(row.work_goal)}, ${sqlString(row.pricing_unit)},
+    ${sqlString(row.live.scope)}, ${row.live.range[0]}, ${row.live.range[1]},
+    'SGD', 'verified', ${sqlArray(row.live.property_types)},
+    ${sqlArray(row.exclusions)}, ${sqlArray(row.live.source_urls)}, ${sqlString(row.live.checked_on)}::date
+  )`).join(",\n  ");
 
-const migration = `create table if not exists public.reno_price_knowledge (
-  job_code text primary key,
-  sort_order integer not null default 0,
-  affected_item text[] not null default '{}',
-  keywords text[] not null default '{}',
-  estimated_min_price integer not null check (estimated_min_price >= 0),
-  estimated_max_price integer not null check (estimated_max_price >= estimated_min_price),
-  currency text not null default 'SGD',
-  updated_at timestamptz not null default now()
-);
-
-alter table public.reno_price_knowledge
-add column if not exists sort_order integer not null default 0;
-
-alter table public.reno_price_knowledge enable row level security;
-
-grant select on public.reno_price_knowledge to anon;
-
+  return `-- Generated from beta-price-catalog.json (${catalog.version}).
+-- Existing result snapshots and the historical catalog remain intact.
+revoke all on public.reno_price_knowledge from public, anon, authenticated;
 drop policy if exists "Public read access to RenoAI price knowledge" on public.reno_price_knowledge;
-create policy "Public read access to RenoAI price knowledge"
-on public.reno_price_knowledge for select to anon
-using (true);
 
-insert into public.reno_price_knowledge (
-  job_code,
-  sort_order,
-  affected_item,
-  keywords,
-  estimated_min_price,
-  estimated_max_price,
-  currency
-)
-values
-${values}
-on conflict (job_code) do update set
-  sort_order = excluded.sort_order,
-  affected_item = excluded.affected_item,
-  keywords = excluded.keywords,
-  estimated_min_price = excluded.estimated_min_price,
-  estimated_max_price = excluded.estimated_max_price,
-  currency = excluded.currency,
-  updated_at = now();
+-- Complete replacement removes entries retired from the current release.
+create or replace view public.reno_price_catalog with (security_invoker = true) as
+${liveRows ? `select * from (values
+  ${liveRows}
+) as catalog (
+  catalog_version, job_code, trade, subtype, work_goal, pricing_unit, scope,
+  estimated_min_price, estimated_max_price, currency, source_status,
+  property_types, exclusions, source_urls, source_checked_on
+)` : `select null::text as catalog_version, null::text as job_code,
+  null::text as trade, null::text as subtype, null::text as work_goal,
+  null::text as pricing_unit, null::text as scope, null::integer as estimated_min_price,
+  null::integer as estimated_max_price, null::text as currency, null::text as source_status,
+  null::text[] as property_types, null::text[] as exclusions,
+  null::text[] as source_urls, null::date as source_checked_on
+where false`};
+
+revoke all on public.reno_price_catalog from public, anon, authenticated;
+grant select on public.reno_price_catalog to anon, authenticated;
 `;
+}
 
-writeFileSync(outputPath, migration);
-console.log(`Wrote ${rows.length} price rows to ${outputPath}`);
+if (import.meta.main) {
+  const [name] = process.argv.slice(2);
+  if (!/^\d{12}_(?:retire_legacy_price_catalog|publish_price_catalog)\.sql$/.test(name ?? "") || !name || name < "202611290007_") {
+    throw new Error("Pass a new beta migration filename, for example 202611290008_publish_price_catalog.sql.");
+  }
+  const catalog = JSON.parse(readFileSync(catalogFile, "utf8"));
+  writeFileSync(new URL(name, migrations), renderPriceMigration(catalog), { flag: "wx" });
+  console.log(`Wrote ${catalog.version} to ${name}`);
+}
