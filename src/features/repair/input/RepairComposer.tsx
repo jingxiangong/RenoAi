@@ -57,6 +57,7 @@ function Composer({ settings, initialDraft }: { settings: ComposerSettings; init
   const [busy, setBusy] = useState(false);
   const { listening, start, stop } = useVoiceInput(setDescription);
   const trimmedDescription = description.trim();
+  const isDemo = settings.mode === "demo";
   const hasHome = initialDraft ? Boolean(localStore.property(initialDraft.property_id)) : localStore.properties().length > 0;
   const canUpload = settings.photoUploadsAvailable && sync.mode === "cloud";
   const sizeInMiB = settings.maxPhotoBytes / (1024 * 1024);
@@ -186,7 +187,7 @@ function Composer({ settings, initialDraft }: { settings: ComposerSettings; init
         {error && <p className="composer-error" role="alert">{error}</p>}
         {!settings.analysisAvailable && <p className="composer-error" role="status">Live AI is currently unavailable.</p>}
         {!hasHome && !sync.loading && <p className="composer-note">{initialDraft ? "The home linked to this draft is unavailable." : <Link href="/onboarding?mode=new">Add a home to submit a repair</Link>}</p>}
-        {!canUpload && !sync.loading && <p className="composer-note">Photo uploads are unavailable.</p>}
+        {!canUpload && !sync.loading && <p className="composer-note">{isDemo ? "Photo uploads are off for this demo." : "Photo uploads are unavailable."}</p>}
         <div className="composer-toolbar">
           {canUpload && <button className="composer-icon-btn" type="button" aria-label="Add attachment" disabled={busy || attachments.length >= MAX_REPAIR_PHOTOS} onClick={() => fileRef.current?.click()}>
             <Plus size={18} />
@@ -214,9 +215,12 @@ function Composer({ settings, initialDraft }: { settings: ComposerSettings; init
         </div>
       </section>
       <div className="composer-disclosure">
-        {canUpload && <p>Up to {MAX_REPAIR_PHOTOS} photos per repair, {photoSize} each. JPEG, PNG or WebP.</p>}
-        <p>{settings.mode === "demo"
-          ? "Demo runs without sending your repair details or photos to Qwen."
+        {canUpload && <p>
+          {isDemo && "Demo saves photos as private attachments to view with your repair. Demo does not analyze photos. "}
+          Up to {MAX_REPAIR_PHOTOS} photos per repair, {photoSize} each. JPEG, PNG or WebP.
+        </p>}
+        <p>{isDemo
+          ? <><strong>{sync.mode === "local" ? "Text demo." : "Demo mode."}</strong> Preset repair rules choose questions and suggestions from your description and answers. No repair details or photos go to Qwen.</>
           : "Live AI sends your repair description, any photos, clarification answers and confirmed brief to Qwen for assessment. Qwen handles that data under its provider retention terms."} Avoid sharing full addresses, identity documents or other private details.</p>
         <p>{sync.mode === "cloud"
           ? `Cloud repair details and photos become eligible for automated cleanup after ${settings.retentionDays} days without an update.`

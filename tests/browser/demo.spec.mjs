@@ -67,6 +67,10 @@ test("home area guidance stays readable in a narrow viewport", async ({ context,
 test("short-screen Demo keeps the confirmed brief, original home and account boundary", async ({ context, page, baseURL }) => {
   await signInLocally(context, baseURL, "test-a");
   await addHome(page, "HDB", "Tampines fixture");
+  await expect(page.getByText("Text demo.", { exact: true })).toBeVisible();
+  await expect(page.getByText(/Preset repair rules choose questions and suggestions/)).toBeVisible();
+  await expect(page.getByText("Photo uploads are off for this demo.")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Add attachment" })).toHaveCount(0);
   const voice = page.getByRole("button", { name: "Start voice input" });
   await expect(voice).toHaveAccessibleDescription(/may send audio to your browser’s speech service/);
   const propertyTrigger = page.getByRole("button", { name: "HDB · My Home", exact: true });
