@@ -24,7 +24,7 @@ const editFields = [
 export function ReviewBrief({ requestId }: { requestId: string }) {
   const localStore = useLocalStore();
   const router = useRouter();
-  const [request, , sync] = useRepairRequest(requestId);
+  const { request, sync } = useRepairRequest(requestId);
   const [draft, setDraft] = useState<ProblemBrief>();
   const [expanded, setExpanded] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -35,15 +35,15 @@ export function ReviewBrief({ requestId }: { requestId: string }) {
 
   if (!request?.analysis) {
     return (
-      <main className="brief-shell analysis-review-page agent-flow-page">
-        <div className="requests-empty" role="status">{sync.loading ? "Loading your repair brief…" : sync.error ?? "Request not found."}</div>
+      <main className="brief-shell analysis-review-page">
+        <div className="empty-state" role="status">{sync.loading ? "Loading your repair brief…" : sync.error ?? "Request not found."}</div>
       </main>
     );
   }
 
   if (request.status === "ready") return (
-    <main className="brief-shell analysis-review-page agent-flow-page">
-      <Link className="secondary-btn" href={`/repair/${requestId}/result`}>View completed brief</Link>
+    <main className="brief-shell analysis-review-page">
+      <Link className="secondary-btn" href={`/repair/${requestId}/result`} prefetch={false}>View completed brief</Link>
     </main>
   );
 
@@ -110,7 +110,7 @@ export function ReviewBrief({ requestId }: { requestId: string }) {
   }
 
   return (
-    <main className="brief-shell analysis-review-page agent-flow-page" data-node-id="104:192">
+    <main className="brief-shell analysis-review-page">
       <RepairIntakeMessage description={description} />
       <ProblemBriefCard
         variant="analysis"
@@ -121,7 +121,7 @@ export function ReviewBrief({ requestId }: { requestId: string }) {
         footer={!draft && (
           <div className="analysis-review-actions analysis-card-actions">
             <button ref={editButton} className="analysis-edit-button" type="button" disabled={busy} onClick={startEditing}><Pencil size={14} /> Edit</button>
-            <button className="analysis-confirm-button" type="button" disabled={busy} onClick={confirm}>{busy ? "Confirming…" : "Continue"} <ArrowRight size={14} /></button>
+            <button className="analysis-confirm-button" type="button" disabled={busy} onClick={confirm}>{busy ? "Confirming…" : "Confirm and generate report"} <ArrowRight aria-hidden size={14} /></button>
           </div>
         )}
       />

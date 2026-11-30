@@ -1,16 +1,7 @@
 import assert from "node:assert/strict";
-import { registerHooks } from "node:module";
+import "../support/register-app-modules.mjs";
 import { test } from "node:test";
 
-registerHooks({
-  resolve(specifier, context, next) {
-    if (specifier.startsWith("@/")) return next(new URL(`../../src/${specifier.slice(2)}.ts`, import.meta.url).href, context);
-    if (specifier.startsWith(".") && context.parentURL?.includes("/src/") && !specifier.endsWith(".ts")) {
-      return next(`${specifier}.ts`, context);
-    }
-    return next(specifier, context);
-  },
-});
 const { createLocalStore } = await import("../../src/features/account-data/store.ts");
 const { RepairRequestSchema } = await import("../../src/schemas/repair-request.schema.ts");
 
@@ -64,6 +55,7 @@ test("account scopes and signed-out access keep independent local data", async (
   const second = createLocalStore("second");
   await first.syncFromCloud();
   await second.syncFromCloud();
+  assert.equal(first.selectedProperty(), undefined);
 
   assert.equal(first.saveRequest(repair("first-request")), true);
   assert.equal(second.saveRequest(repair("second-request")), true);
@@ -87,6 +79,113 @@ test("an old tab hides its browser cache after the session-scope check fails", a
   assert.equal(store.syncState().staleAccount, true);
   assert.deepEqual(store.requests(), []);
   assert.equal(store.saveRequest(repair("old-tab")), false);
+});
+
+test("a new repair rejected by capacity can be discarded without writing a tombstone", async (context) => {
+  mockBrowser(context);
+  const mutations = [];
+  context.mock.method(globalThis, "fetch", async (_url, options) => {
+    if (!options.method) return cloud();
+    mutations.push(options.method);
+    return response({ status: "active_limit", error: "Saved repair limit reached." }, 409);
+  });
+  const store = createLocalStore("first");
+  await store.syncFromCloud();
+
+  assert.equal(store.saveRequest(repair("overflow")), true);
+  await assert.rejects(() => store.flushRequest("overflow"), /Saved repair limit reached/);
+  assert.equal(store.syncState().pending, 1);
+  assert.equal(store.deleteRequest("overflow"), true);
+  assert.equal(store.request("overflow"), undefined);
+  assert.equal(store.syncState().pending, 0);
+  assert.deepEqual(mutations, ["POST"]);
+});
+
+test("an unchanged complete cloud snapshot reuses the local records", async (context) => {
+  mockBrowser(context);
+  const tag = '"complete-version"';
+  let requests = 0;
+  context.mock.method(globalThis, "fetch", async (_url, options) => {
+    if (++requests === 1) {
+      return { ...cloud([repair("saved", undefined, { revision: 1 })]), headers: new Headers({ ETag: tag }) };
+    }
+    assert.equal(options.headers["If-None-Match"], tag);
+    return new Response(null, { status: 304, headers: { ETag: tag } });
+  });
+  const store = createLocalStore("first");
+  await store.syncFromCloud();
+  await store.syncFromCloud(true);
+  assert.equal(store.request("saved")?.revision, 1);
+  assert.equal(store.syncState().error, null);
+});
+
+test("locally confirmed rows invalidate a historical snapshot validator", async (context) => {
+  mockBrowser(context);
+  const tag = '"empty-history"';
+  context.mock.method(globalThis, "fetch", async (_url, options) => {
+    if (options.method === "POST") return acknowledge(JSON.parse(options.body), 1);
+    assert.equal(options.headers["If-None-Match"], undefined);
+    return { ...cloud(), headers: new Headers({ ETag: tag }) };
+  });
+  const store = createLocalStore("first");
+  await store.syncFromCloud();
+  assert.equal(store.saveRequest(repair("created-then-deleted")), true);
+  await store.flushRequest("created-then-deleted");
+  assert.ok(store.request("created-then-deleted"));
+  // The server history can return to the original version after deletion.
+  await store.syncFromCloud(true);
+  assert.equal(store.request("created-then-deleted"), undefined);
+});
+
+test("a snapshot changed between pages does not remove records or cache its validator", async (context) => {
+  mockBrowser(context);
+  let call = 0;
+  context.mock.method(globalThis, "fetch", async (url, options) => {
+    call++;
+    if (call === 1) {
+      return { ...cloud([repair("cached", undefined, { revision: 1 })]), headers: new Headers({ ETag: '"before"' }) };
+    }
+    if (call === 2) {
+      assert.equal(options.headers["If-None-Match"], '"before"');
+      const partial = cloud([repair("first-page", undefined, { revision: 1 })], {
+        complete: false, nextCursor: { property: null, request: "first-page" },
+      });
+      return { ...partial, headers: new Headers({ ETag: '"page-start"' }) };
+    }
+    if (call === 3) {
+      assert.match(url, /after_repair=first-page$/);
+      return { ...cloud(), headers: new Headers({ ETag: '"different"' }) };
+    }
+    assert.equal(options.headers["If-None-Match"], undefined);
+    return cloud();
+  });
+  const store = createLocalStore("first");
+  await store.syncFromCloud();
+  await store.syncFromCloud(true);
+  assert.ok(store.request("cached"));
+  assert.match(store.syncState().error, /Some saved records/);
+  await store.syncFromCloud(true);
+  assert.equal(store.request("cached"), undefined);
+});
+
+test("large cloud snapshots stay visible if only the browser outbox fits on disk", async (context) => {
+  const cache = mockBrowser(context);
+  context.mock.method(localStorage, "setItem", (key, value) => {
+    if (value.length > 1500) throw new Error("Quota exceeded");
+    cache.set(key, value);
+  });
+  context.mock.method(globalThis, "fetch", async (_url, options) => options.method
+    ? response({ error: "Save temporarily unavailable" }, 503)
+    : cloud(Array.from({ length: 12 }, (_, index) => repair(`saved-${index}`, undefined, { revision: 1 }))));
+  const store = createLocalStore("first");
+  await store.syncFromCloud();
+  assert.equal(store.requests().length, 12);
+  assert.equal(store.saveRequest({ ...store.request("saved-0"), description: "Edited door issue" }), true);
+  await assert.rejects(() => store.flushRequest("saved-0"), /Save temporarily unavailable/);
+  const persisted = JSON.parse(cache.get("renoai.account.first.v1"));
+  assert.equal(persisted.cachedRecordsInMemory, true);
+  assert.deepEqual(persisted.requests, []);
+  assert.equal(persisted.pending[0].data.description, "Edited door issue");
 });
 
 test("malformed request entries are skipped and legacy media links are omitted", () => {
@@ -169,6 +268,40 @@ test("a failed edit survives refresh and retries the same version and mutation I
   assert.equal(refreshed.request("existing").revision, 7);
   assert.equal(writeAttempts[0].baseRevision, 6);
   assert.equal(new Set(writeAttempts.map(({ mutationId }) => mutationId)).size, 1);
+});
+
+test("a cloud cache keeps pending edits when the server falls back to local mode", async (context) => {
+  mockBrowser(context);
+  const saved = repair("existing", "Cloud description", { revision: 6 });
+  const mutations = [];
+  let server = "offline";
+  context.mock.method(globalThis, "fetch", async (_url, options) => {
+    if (!options.method) return server === "local" ? response({ mode: "local" }) : cloud([saved]);
+    const operation = JSON.parse(options.body);
+    mutations.push(operation);
+    if (server === "offline") return response({ error: "Cloud is unavailable." }, 503);
+    return acknowledge(operation, 7);
+  });
+
+  const store = createLocalStore("first");
+  await store.syncFromCloud();
+  assert.equal(store.saveRequest({ ...saved, description: "Updated description" }), true);
+  await assert.rejects(store.flushRequest(saved.id), /Cloud is unavailable/);
+
+  server = "local";
+  const reopened = createLocalStore("first");
+  await reopened.syncFromCloud();
+  assert.equal(reopened.syncState().mode, "unavailable");
+  assert.equal(reopened.syncState().pending, 1);
+  assert.match(reopened.syncState().error, /Private cloud data is disabled/);
+  assert.equal(reopened.request(saved.id).description, "Updated description");
+  assert.equal(mutations.length, 1);
+
+  server = "online";
+  await reopened.retrySync();
+  assert.equal(reopened.syncState().pending, 0);
+  assert.equal(reopened.request(saved.id).revision, 7);
+  assert.equal(mutations[1].mutationId, mutations[0].mutationId);
 });
 
 test("a failed deletion stays hidden after refresh and a stale cloud read", async (context) => {

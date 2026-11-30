@@ -5,9 +5,17 @@ on: [push, pull_request]
 permissions:
   contents: read
 
+concurrency:
+  group: checks-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  NEXT_TELEMETRY_DISABLED: "1"
+
 jobs:
   checks:
     runs-on: ubuntu-latest
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
@@ -22,9 +30,73 @@ jobs:
       - run: node scripts/validate-pricing.mjs
       - run: npm run evaluate:pricing
       - run: npm run build
-        env:
-          NEXT_TELEMETRY_DISABLED: "1"
-      - run: npm audit --omit=dev --audit-level=high
+      - run: npm audit --audit-level=high
       - run: sudo apt-get update && sudo apt-get install -y poppler-utils
       - run: npx playwright install --with-deps chromium
       - run: npm run test:browser
+
+  cloud-integration:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      SUPABASE_TELEMETRY_DISABLED: "true"
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+      - run: npm ci --ignore-scripts
+      - name: Install the pinned Supabase CLI
+        run: |
+          npm install --prefix "$RUNNER_TEMP/renoai-cli" --ignore-scripts --no-audit --no-fund supabase@2.122.1
+          echo "$RUNNER_TEMP/renoai-cli/node_modules/.bin" >> "$GITHUB_PATH"
+      - name: Start isolated Supabase and apply migrations
+        run: |
+          project="$RUNNER_TEMP/renoai-cloud"
+          mkdir "$project"
+          supabase init --workdir "$project" --yes
+          mkdir -p "$project/supabase/migrations"
+          cp supabase/migrations/*.sql "$project/supabase/migrations/"
+          supabase start --workdir "$project" \
+            --exclude realtime,imgproxy,mailpit,postgres-meta,studio,edge-runtime,logflare,vector,supavisor \
+            > /dev/null
+          supabase status --workdir "$project" --output json > "$project/status.json"
+          url=$(jq -er '.API_URL' "$project/status.json")
+          publishable=$(jq -er '.PUBLISHABLE_KEY' "$project/status.json")
+          service=$(jq -er '.SERVICE_ROLE_KEY' "$project/status.json")
+          [[ "$url" == 'http://127.0.0.1:54321' ]]
+          echo "::add-mask::$publishable"
+          echo "::add-mask::$service"
+          {
+            echo "NEXT_PUBLIC_SUPABASE_URL=$url"
+            echo "NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY=$publishable"
+            echo "SUPABASE_SERVICE_ROLE_KEY=$service"
+          } >> "$GITHUB_ENV"
+      - name: Check database and Storage boundaries
+        run: |
+          for file in supabase/tests/*.sql; do
+            echo "Running $file"
+            docker exec -i supabase_db_renoai-cloud psql -U postgres -v ON_ERROR_STOP=1 -f - < "$file"
+          done
+          RENO_ACCEPTANCE_SUPABASE_URL="$NEXT_PUBLIC_SUPABASE_URL" \
+          RENO_ACCEPTANCE_SUPABASE_PUBLISHABLE_KEY="$NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY" \
+          RENO_ACCEPTANCE_SUPABASE_SERVICE_ROLE_KEY="$SUPABASE_SERVICE_ROLE_KEY" \
+            node scripts/check-staging-supabase.mjs
+      - run: node scripts/check-deployment-schema.mjs
+      - run: npm run build
+      - run: npx playwright install --with-deps chromium
+      - run: npm run test:browser
+        env:
+          RENO_BROWSER_CLOUD: "1"
+      # The HTTP suite deliberately exhausts an admission partition.
+      - run: node --test tests/integration/live-ai.mjs
+      - name: Stop isolated Supabase
+        if: always()
+        run: |
+          project="$RUNNER_TEMP/renoai-cloud"
+          if [[ -f "$project/supabase/config.toml" ]]; then
+            supabase stop --workdir "$project" --no-backup
+          fi

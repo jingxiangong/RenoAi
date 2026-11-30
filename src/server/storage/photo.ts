@@ -14,7 +14,7 @@ export async function isSupportedPhoto(bytes: Uint8Array, contentType: PhotoCont
     const metadata = await image.metadata();
     if (metadata.format !== formats[contentType] || (metadata.pages ?? 1) !== 1) return false;
     // Read the actual image, including its pixel data, within the decoder's input limit.
-    await image.resize({ width: 64, height: 64, fit: "inside", withoutEnlargement: true }).raw().toBuffer();
+    await image.timeout({ seconds: 5 }).resize({ width: 64, height: 64, fit: "inside", withoutEnlargement: true }).raw().toBuffer();
     return true;
   } catch {
     return false;

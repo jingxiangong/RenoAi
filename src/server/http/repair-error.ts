@@ -1,4 +1,4 @@
-type ErrorStatus = 400 | 401 | 404 | 409 | 413 | 429 | 502 | 503 | 504;
+type ErrorStatus = 400 | 401 | 404 | 408 | 409 | 413 | 429 | 502 | 503 | 504;
 
 export class RepairApiError extends Error {
   readonly status: ErrorStatus;

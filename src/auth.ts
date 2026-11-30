@@ -1,4 +1,5 @@
 import NextAuth from "next-auth";
+import { cache } from "react";
 import { customFetch } from "@auth/core";
 import Google from "next-auth/providers/google";
 
@@ -74,3 +75,6 @@ export const { handlers, auth, signIn, signOut } = NextAuth({
     },
   },
 });
+
+// Server Components in one render share the same verified session.
+export const pageSession = cache(() => auth());

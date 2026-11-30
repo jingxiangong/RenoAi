@@ -1,23 +1,31 @@
 "use client";
 
-import { Download } from "lucide-react";
+import { Download, LogOut } from "lucide-react";
+import Image from "next/image";
 import Link from "next/link";
-import { AppShell } from "@/components/AppShell";
+import type { ReactNode } from "react";
+import { signOutAction } from "@/app/actions/auth";
 import { useLocalStore } from "@/features/account-data/context";
+import type { Property } from "@/schemas/property.schema";
+import type { ProjectBrief } from "@/schemas/project-brief.schema";
 import { ProblemBriefCard } from "../brief/ProblemBriefCard";
 import { useRepairRequest } from "../use-repair-request";
-import { EvidencePhoto } from "./EvidencePhoto";
+import { ReportPhotos, useReportPhotos } from "./ReportPhotos";
 import { PriceSources } from "./PriceSources";
 import { analysisSourceLabel, priceDisplay } from "./report-presentation";
 
 export function ContractorProjectView({ requestId }: { requestId: string }) {
   const localStore = useLocalStore();
-  const [request, , sync] = useRepairRequest(requestId);
+  const { request, sync } = useRepairRequest(requestId);
   const project = request?.project;
-  if (!project || !request) return <AppShell><div className="empty" role="status">{sync.loading ? "Loading your repair brief…" : sync.error ?? "Project not found."}</div></AppShell>;
+  if (!project || !request) return <ContractorShell><div className="empty-state" role="status">{sync.loading ? "Loading your repair brief…" : sync.error ?? "Project not found."}</div></ContractorShell>;
+  return <ContractorReport project={project} property={localStore.property(request.property_id)} />;
+}
 
+function ContractorReport({ project, property }: { project: ProjectBrief; property?: Property }) {
   const { problem, repair, pricing, evidence } = project;
-  const property = localStore.property(request.property_id);
+  const requestId = project.request_id;
+  const photoState = useReportPhotos(evidence.photos);
   const price = priceDisplay(pricing, project.source);
   const details = [
     ["Estimated duration", repair.estimated_duration],
@@ -32,7 +40,7 @@ export function ContractorProjectView({ requestId }: { requestId: string }) {
   ].filter(([, value]) => Boolean(value));
 
   return (
-    <AppShell>
+    <ContractorShell>
       <div className="page-head contractor-head">
         <div>
           <div className="eyebrow">Contractor project brief</div>
@@ -41,8 +49,8 @@ export function ContractorProjectView({ requestId }: { requestId: string }) {
           <p className="muted">{property ? `${property.name} · ${property.home_type}` : "Home unavailable"}</p>
           <p className="muted contractor-reference">Reference {project.request_id}</p>
         </div>
-        <button className="secondary-btn no-print" type="button" onClick={() => window.print()}><Download size={16} /> Save PDF</button>
-        <Link className="secondary-btn no-print" href={`/repair/${requestId}/result`}>Back to repair brief</Link>
+        <button className="secondary-btn no-print" type="button" disabled={photoState.loading} onClick={() => window.print()}><Download aria-hidden size={16} /> {photoState.loading ? "Loading photos…" : "Save PDF"}</button>
+        <Link className="secondary-btn no-print" href={`/repair/${requestId}/result`} prefetch={false}>Back to repair brief</Link>
       </div>
       <div className="stack">
         <section>
@@ -72,12 +80,26 @@ export function ContractorProjectView({ requestId }: { requestId: string }) {
         <section className="card">
           <div className="section-label">EVIDENCE</div>
           <strong>{evidence.photos.length} photo(s) · {evidence.videos.length} video(s)</strong>
-          {evidence.photos.length > 0 && <div className="evidence-gallery" aria-label="Submitted photos">
-            {evidence.photos.map((photo, index) => <EvidencePhoto key={photo.id} requestId={requestId} photo={photo} className="evidence-thumbnail" alt={`Repair photo ${index + 1}`} openable />)}
-          </div>}
+          <ReportPhotos requestId={requestId} photos={evidence.photos} state={photoState} />
           {evidence.videos.length > 0 && <p className="muted">Historical video evidence is retained.</p>}
         </section>
       </div>
-    </AppShell>
+    </ContractorShell>
+  );
+}
+
+function ContractorShell({ children }: { children: ReactNode }) {
+  return (
+    <div className="contractor-shell">
+      <header className="contractor-topbar no-print">
+        <Link className="contractor-brand" href="/home" prefetch={false}>
+          <Image src="/brand/renoai-mark.png" alt="" width={34} height={34} /> RenoAI
+        </Link>
+        <form action={signOutAction}>
+          <button className="contractor-signout" type="submit" aria-label="Sign out"><LogOut aria-hidden size={17} /></button>
+        </form>
+      </header>
+      <main className="contractor-main">{children}</main>
+    </div>
   );
 }

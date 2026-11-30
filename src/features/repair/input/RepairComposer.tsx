@@ -1,17 +1,18 @@
 "use client";
 
-import { useRef, useState, type ClipboardEvent } from "react";
+import { useEffect, useRef, useState, type ClipboardEvent } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { ArrowUp, BrickWall, ChevronDown, DoorClosed, Droplet, Grid2X2, LoaderCircle, Mic, Plus, Square, X, Zap } from "lucide-react";
 import { useLocalStore, useSyncState } from "@/features/account-data/context";
-import type { RepairRequest } from "@/features/account-data/store";
+import type { RepairRequest } from "@/schemas/repair-request.schema";
 import { MAX_REPAIR_DESCRIPTION_LENGTH, MAX_REPAIR_PHOTOS } from "@/lib/repair-limits";
 import type { MediaItem } from "@/schemas/project-brief.schema";
 import { cn, newId } from "@/lib/utils";
 import { useRepairRequest } from "../use-repair-request";
+import { EvidencePhoto } from "../evidence/EvidencePhoto";
+import { appendAttachments, cancelRepairEvidence, prepareRepairEvidence, type AttachmentSelection } from "../evidence/repair-evidence";
 import { RepairAttachments } from "./RepairAttachments";
-import { appendAttachments, cancelRepairEvidence, prepareRepairEvidence, type AttachmentSelection } from "./repair-evidence";
 import { useVoiceInput } from "./useVoiceInput";
 
 const categories = [
@@ -35,11 +36,11 @@ export function RepairComposer({ draftId, ...settings }: ComposerSettings & { dr
 }
 
 function RestoreDraft({ draftId, settings }: { draftId: string; settings: ComposerSettings }) {
-  const [draft, , sync] = useRepairRequest(draftId);
+  const { request: draft, sync } = useRepairRequest(draftId);
   if (draft?.status === "draft") return <Composer settings={settings} initialDraft={draft} />;
-  return <div className="requests-empty" role="status">
+  return <div className="empty-state" role="status">
     {sync.loading ? "Loading your repair draft…" : sync.error ?? "This repair draft is unavailable."}
-    {!sync.loading && <p><Link className="secondary-btn" href="/home">Start a new repair</Link></p>}
+    {!sync.loading && <p><Link className="secondary-btn" href="/home" prefetch={false}>Start a new repair</Link></p>}
   </div>;
 }
 
@@ -50,7 +51,7 @@ function Composer({ settings, initialDraft }: { settings: ComposerSettings; init
   const fileRef = useRef<HTMLInputElement>(null);
   const draftRef = useRef(initialDraft?.id);
   const draftBase = useRef(initialDraft);
-  const inFlight = useRef(false);
+  const submission = useRef<AbortController | null>(null);
   const [description, setDescription] = useState(initialDraft?.description ?? "");
   const [category, setCategory] = useState(initialDraft?.category_hint);
   const [{ attachments, error }, setSelection] = useState<AttachmentSelection>({ attachments: [], error: "" });
@@ -60,13 +61,17 @@ function Composer({ settings, initialDraft }: { settings: ComposerSettings; init
   const isDemo = settings.mode === "demo";
   const hasHome = initialDraft ? Boolean(localStore.property(initialDraft.property_id)) : localStore.properties().length > 0;
   const canUpload = settings.photoUploadsAvailable && sync.mode === "cloud";
+  const savedPhotoCount = initialDraft?.evidence.photos.length ?? 0;
+  const remainingPhotoSlots = MAX_REPAIR_PHOTOS - savedPhotoCount;
   const sizeInMiB = settings.maxPhotoBytes / (1024 * 1024);
   const photoSize = Number.isInteger(sizeInMiB) ? `${sizeInMiB} MiB` : `${settings.maxPhotoBytes.toLocaleString("en-SG")} bytes`;
+
+  useEffect(() => () => submission.current?.abort(), []);
 
   function addFiles(files: File[]) {
     if (!canUpload || busy || !files.length) return;
     const additions = files.map((file) => ({ id: newId("attachment"), file }));
-    setSelection((selection) => appendAttachments(selection.attachments, additions, settings.maxPhotoBytes));
+    setSelection((selection) => appendAttachments(selection.attachments, additions, settings.maxPhotoBytes, remainingPhotoSlots));
   }
 
   function removeAttachment(id: string) {
@@ -84,8 +89,10 @@ function Composer({ settings, initialDraft }: { settings: ComposerSettings; init
   }
 
   async function submit() {
-    if (!trimmedDescription || inFlight.current || !settings.analysisAvailable || sync.loading) return;
-    inFlight.current = true;
+    if (!trimmedDescription || submission.current || !settings.analysisAvailable || sync.loading) return;
+    const controller = new AbortController();
+    submission.current = controller;
+    const { signal } = controller;
     setBusy(true);
     setSelection((selection) => ({ ...selection, error: "" }));
     const wasDraft = Boolean(draftRef.current);
@@ -99,11 +106,14 @@ function Composer({ settings, initialDraft }: { settings: ComposerSettings; init
       if (wasDraft && JSON.stringify(current) !== JSON.stringify(draftBase.current)) {
         throw new Error("This repair draft changed elsewhere. Reopen the draft before editing it again.");
       }
-      const property = localStore.property(current?.property_id ?? localStore.selectedProperty().id);
+      const property = current ? localStore.property(current.property_id) : localStore.selectedProperty();
       if (!property) throw new Error("Choose an available home before submitting a repair.");
       if (attachments.length > 0 && !canUpload) throw new Error("Photo uploads are unavailable. Remove the photos to continue with text.");
 
       const evidence = current?.evidence ?? { photos: [], videos: [] };
+      if (evidence.photos.length + attachments.length > MAX_REPAIR_PHOTOS) {
+        throw new Error(`You can add up to ${MAX_REPAIR_PHOTOS} photos per repair.`);
+      }
       const repair = {
         id,
         property_id: property.id,
@@ -119,9 +129,10 @@ function Composer({ settings, initialDraft }: { settings: ComposerSettings; init
         draftBase.current = localStore.request(id);
         current = await localStore.flushRequest(id);
         draftBase.current = current;
-        photos = await prepareRepairEvidence(id, attachments, scope);
+        photos = await prepareRepairEvidence(id, attachments, scope, signal);
       }
 
+      signal.throwIfAborted();
       if (!localStore.saveRequest({
         ...repair,
         status: "analysing",
@@ -133,7 +144,8 @@ function Composer({ settings, initialDraft }: { settings: ComposerSettings; init
       router.push(`/repair/${id}/processing`);
     } catch (uploadError) {
       if (scope) await cancelRepairEvidence(id, photos.flatMap(({ storage_path }) => storage_path ? [storage_path] : []), scope);
-      inFlight.current = false;
+      if (signal.aborted) return;
+      submission.current = null;
       setBusy(false);
       setSelection((selection) => ({
         ...selection,
@@ -157,14 +169,22 @@ function Composer({ settings, initialDraft }: { settings: ComposerSettings; init
 
   return (
     <>
-      <section className="composer-card">
-        {canUpload && <RepairAttachments
+      <section className="composer-card" aria-busy={busy}>
+        {(canUpload || savedPhotoCount > 0) && <RepairAttachments
           attachments={attachments}
           disabled={busy}
           inputRef={fileRef}
           onAdd={addFiles}
           onRemove={removeAttachment}
-        />}
+        >
+          {savedPhotoCount > 0 && initialDraft?.evidence.photos.map((photo, index) => <EvidencePhoto
+            key={photo.id}
+            className="composer-thumb"
+            photo={photo}
+            requestId={initialDraft.id}
+            alt={`Saved repair photo ${index + 1}`}
+          />)}
+        </RepairAttachments>}
         {!canUpload && attachments.length > 0 && <button type="button" className="secondary-btn" onClick={() => setSelection({ attachments: [], error: "" })}>Remove photos</button>}
         {category && (
           <div className="composer-selected-issue" role="status">
@@ -186,10 +206,10 @@ function Composer({ settings, initialDraft }: { settings: ComposerSettings; init
         />
         {error && <p className="composer-error" role="alert">{error}</p>}
         {!settings.analysisAvailable && <p className="composer-error" role="status">Live AI is currently unavailable.</p>}
-        {!hasHome && !sync.loading && <p className="composer-note">{initialDraft ? "The home linked to this draft is unavailable." : <Link href="/onboarding?mode=new">Add a home to submit a repair</Link>}</p>}
+        {!hasHome && !sync.loading && <p className="composer-note">{initialDraft ? "The home linked to this draft is unavailable." : <Link href="/onboarding?mode=new" prefetch={false}>Add a home to submit a repair</Link>}</p>}
         {!isDemo && !canUpload && !sync.loading && <p className="composer-note">Photo uploads are unavailable.</p>}
         <div className="composer-toolbar">
-          {canUpload && <button className="composer-icon-btn" type="button" disabled={busy || attachments.length >= MAX_REPAIR_PHOTOS} onClick={() => fileRef.current?.click()}>
+          {canUpload && <button className="composer-icon-btn" type="button" disabled={busy || attachments.length >= remainingPhotoSlots} onClick={() => fileRef.current?.click()}>
             <Plus aria-hidden size={17} />
             Add photos
           </button>}
@@ -215,9 +235,10 @@ function Composer({ settings, initialDraft }: { settings: ComposerSettings; init
           </div>
         </div>
       </section>
+      {busy && <p className="composer-note" role="status">{attachments.length ? "Saving your repair and photos…" : "Saving your repair…"}</p>}
       <details className="composer-disclosure">
         <summary>
-          {isDemo ? <strong>{sync.mode === "local" ? "Text demo." : "Demo mode."}</strong> : <span>Repair details go to Qwen.</span>}
+          {isDemo ? <strong>{sync.mode === "local" ? "Text demo." : "Demo mode."}</strong> : <span>Repair details{canUpload ? " and photos" : ""} go to Qwen.</span>}
           <span className="composer-disclosure-label">Privacy &amp; limits <ChevronDown aria-hidden size={14} /></span>
         </summary>
         {canUpload && <p>
@@ -230,7 +251,7 @@ function Composer({ settings, initialDraft }: { settings: ComposerSettings; init
           : "Live AI sends your description, photos, answers and confirmed brief to Qwen under its retention terms."} Avoid sharing addresses, IDs or other private details.</p>
         <p>{sync.mode === "cloud"
           ? `Cloud details and photos are eligible for cleanup after ${settings.retentionDays} days without an update.`
-          : sync.mode === "local" ? "This demo saves repair details in this browser." : ""} Delete a repair in <Link href="/requests">Saved Requests</Link>.</p>
+          : sync.mode === "local" ? "This demo saves repair details in this browser." : ""} Delete a repair in <Link href="/requests" prefetch={false}>Saved Requests</Link>. <Link href="/privacy">Privacy notice</Link></p>
         <p id="repair-voice-privacy">Voice input may send audio to your browser’s speech service.</p>
       </details>
       <section className="issue-section" aria-label="Issue type">

@@ -3,9 +3,8 @@
 import { useEffect, useRef, useState } from "react";
 import Image from "next/image";
 import { useRouter } from "next/navigation";
-import { SquarePen } from "lucide-react";
 import { useLocalStore } from "@/features/account-data/context";
-import { EvidencePhoto } from "../project/EvidencePhoto";
+import { RepairIntakeMessage } from "../brief/RepairIntakeMessage";
 import { analysisSourceLabel } from "../project/report-presentation";
 import { useRepairRequest } from "../use-repair-request";
 import { runAnalysis } from "./analysis-workflow";
@@ -13,7 +12,7 @@ import { runAnalysis } from "./analysis-workflow";
 export function AnalysisProgress({ requestId, mode }: { requestId: string; mode: "demo" | "live" }) {
   const localStore = useLocalStore();
   const router = useRouter();
-  const [item, , sync] = useRepairRequest(requestId);
+  const { request: item, sync } = useRepairRequest(requestId);
   const job = useRef<{ attempt: number; controller: AbortController; promise: ReturnType<typeof runAnalysis> } | null>(null);
   const unmount = useRef<number | undefined>(undefined);
   const [attempt, setAttempt] = useState(0);
@@ -48,7 +47,6 @@ export function AnalysisProgress({ requestId, mode }: { requestId: string; mode:
     return () => { active = false; };
   }, [attempt, hasRequest, localStore, requestId, router, sync.loading]);
 
-  const firstPhoto = item?.evidence.photos[0];
   const backTo = isFinal ? `/repair/${requestId}/review` : "/requests";
   const heading = error ? "Analysis paused" : sync.loading ? "Loading your repair request" : isFinal ? "Preparing your repair plan" : "Preparing your repair brief";
 
@@ -56,17 +54,10 @@ export function AnalysisProgress({ requestId, mode }: { requestId: string; mode:
     <main className="brief-shell ai-processing-shell">
       <header className="ai-detect-header">
         <Image src="/brand/renoai-mark.png" alt="RenoAI" width={38} height={38} priority />
-        <span className="ai-detect-edit" aria-hidden><SquarePen size={22} strokeWidth={1.8} /></span>
       </header>
       <section className="ai-processing-content" aria-live="polite">
-        <div className="ai-detect-message">
-          <p>{item?.description || "Preparing your repair request..."}</p>
-        </div>
+        {item && <RepairIntakeMessage description={item.description} />}
         <div className="ai-detect-card">
-          <div className="ai-detect-photo">
-            {firstPhoto && <EvidencePhoto requestId={requestId} photo={firstPhoto} alt="Repair evidence" />}
-            {!error && <i className="ai-scan-line" aria-hidden />}
-          </div>
           <p className="ai-processing-mode">{analysisSourceLabel(source, item?.project?.assessment_method)}</p>
           <h1>{heading}</h1>
           {error ? (

@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { useRouter } from "next/navigation";
-import { ArrowLeft, ArrowRight } from "lucide-react";
+import { ArrowLeft, ArrowRight, X } from "lucide-react";
 import { useLocalStore } from "@/features/account-data/context";
 import { MAX_CLARIFICATION_ANSWER_LENGTH } from "@/lib/repair-limits";
 import { clarifyAnalysis } from "../processing/analysis-workflow";
@@ -31,7 +31,7 @@ function readAnswerDraft(key: string, version: number): DraftAnswers | undefined
 export function ClarificationForm({ requestId }: { requestId: string }) {
   const localStore = useLocalStore();
   const router = useRouter();
-  const [item, , sync] = useRepairRequest(requestId);
+  const { request: item, sync } = useRepairRequest(requestId);
   const [answers, setAnswers] = useState<Record<number, string>>({});
   const [questionIndex, setQuestionIndex] = useState(0);
   const [busy, setBusy] = useState(false);
@@ -89,8 +89,8 @@ export function ClarificationForm({ requestId }: { requestId: string }) {
 
   if (!item?.analysis || !currentQuestion || !questions) {
     return (
-      <main className="brief-shell analysis-review-page agent-flow-page">
-        <div className="requests-empty" role="status">{sync.loading ? "Loading your repair brief…" : sync.error ?? (item?.analysis ? "Opening your brief…" : "Request not found.")}</div>
+      <main className="brief-shell analysis-review-page">
+        <div className="empty-state" role="status">{sync.loading ? "Loading your repair brief…" : sync.error ?? (item?.analysis ? "Opening your brief…" : "Request not found.")}</div>
       </main>
     );
   }
@@ -152,7 +152,7 @@ export function ClarificationForm({ requestId }: { requestId: string }) {
   }
 
   return (
-    <main className="brief-shell analysis-review-page agent-flow-page clarification-page">
+    <main className="brief-shell analysis-review-page clarification-page">
       <div className="clarification-background" aria-hidden="true">
         <RepairIntakeMessage description={description} />
         <ProblemBriefCard variant="analysis" brief={currentAnalysis.problem_brief} />
@@ -170,12 +170,13 @@ export function ClarificationForm({ requestId }: { requestId: string }) {
               <span>Question {questionIndex + 1} of {questions.length}</span>
             </div>
             <div className="clarification-progress" aria-hidden>{questions.map((_, index) => <i className={index <= questionIndex ? "active" : ""} key={index} />)}</div>
+            {!busy && <button className="clarification-exit" type="button" onClick={leaveQuestions} aria-label="Back to saved requests"><X aria-hidden size={19} /></button>}
           </div>
 
           <section className="clarification-question-wrap" key={currentQuestion}>
             <h1 id="clarification-question" tabIndex={-1} ref={questionRef}>{currentQuestion}</h1>
-            <p>Answer only what you know. A short response is enough.</p>
-            <textarea aria-label="Your answer" placeholder="Type your answer..." maxLength={MAX_CLARIFICATION_ANSWER_LENGTH} disabled={busy} value={currentAnswer} onChange={(event) => {
+            <p id="clarification-answer-hint">A short answer is enough. Enter “Not sure” if you don’t know.</p>
+            <textarea aria-label="Your answer" aria-describedby="clarification-answer-hint" placeholder="Type your answer..." maxLength={MAX_CLARIFICATION_ANSWER_LENGTH} disabled={busy} value={currentAnswer} onChange={(event) => {
               const next = { ...answers, [questionIndex]: event.target.value };
               setAnswers(next);
               saveAnswerDraft(next, questionIndex);

@@ -1,4 +1,5 @@
 import Image from "next/image";
+import Link from "next/link";
 import { redirect } from "next/navigation";
 import { auth, signIn } from "@/auth";
 import { safeLoginCallback } from "@/lib/login-callback";
@@ -10,12 +11,12 @@ export default async function LoginPage({ searchParams }: PageProps<"/login">) {
   const params = await searchParams;
   const callbackUrl = safeLoginCallback(params.callbackUrl);
   const hasError = typeof params.error === "string";
-  const googleConfigured = Boolean(process.env.AUTH_GOOGLE_ID && process.env.AUTH_GOOGLE_SECRET);
+  const googleConfigured = Boolean(process.env.AUTH_GOOGLE_ID?.trim() && process.env.AUTH_GOOGLE_SECRET?.trim());
 
   return (
-    <main className="login-page" data-node-id="95:117">
-      <div className="login-content google-only">
-        <div className="login-brand" data-node-id="95:137">
+    <main className="login-page">
+      <div className="login-content">
+        <div className="login-brand">
           <Image
             className="login-brand-mark"
             src="/brand/renoai-mark.png"
@@ -29,7 +30,7 @@ export default async function LoginPage({ searchParams }: PageProps<"/login">) {
 
         <div className="social-login-list" aria-label="Sign in options">
           {hasError && <p className="login-error">Google sign-in failed. Please try again.</p>}
-          {!googleConfigured && <p className="login-error">Add your Google OAuth credentials to enable sign-in.</p>}
+          {!googleConfigured && <p className="login-error">Google sign-in is currently unavailable.</p>}
           <form
             action={async () => {
               "use server";
@@ -43,6 +44,7 @@ export default async function LoginPage({ searchParams }: PageProps<"/login">) {
               <span>Sign in with Google</span>
             </button>
           </form>
+          <Link className="login-privacy" href="/privacy">Privacy and your data</Link>
         </div>
       </div>
     </main>

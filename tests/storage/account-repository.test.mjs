@@ -1,18 +1,9 @@
 import assert from "node:assert/strict";
-import { registerHooks } from "node:module";
+import "../support/register-app-modules.mjs";
 import { test } from "node:test";
 
-registerHooks({
-  resolve(specifier, context, next) {
-    if (specifier === "server-only") return next("data:text/javascript,export%20%7B%7D", context);
-    if (specifier.startsWith("@/")) return next(new URL(`../../src/${specifier.slice(2)}.ts`, import.meta.url).href, context);
-    if (specifier.startsWith(".") && context.parentURL?.includes("/src/") && !specifier.endsWith(".ts")) {
-      return next(`${specifier}.ts`, context);
-    }
-    return next(specifier, context);
-  },
-});
 const { listAccountRecords } = await import("../../src/server/account-data/repository.ts");
+const { createRenoPrivateSupabase, localStorageModeConfigured, privateCloudConfigured } = await import("../../src/server/supabase.ts");
 
 function privateClientFixture(context) {
   const values = { NEXT_PUBLIC_SUPABASE_URL: "http://127.0.0.1:39999", SUPABASE_SERVICE_ROLE_KEY: "test-only" };
@@ -42,7 +33,7 @@ function page(rows, remaining) {
   });
 }
 
-test("a shorter PostgREST page does not truncate an owner snapshot", async (context) => {
+test("a shorter PostgREST page still supplies a continuation for that owner", async (context) => {
   privateClientFixture(context);
   const seen = [];
   context.mock.method(globalThis, "fetch", async (input) => {
@@ -54,9 +45,12 @@ test("a shorter PostgREST page does not truncate an owner snapshot", async (cont
     seen.push(cursor);
     return cursor === "gt." ? page([row("a"), row("b")], 3) : page([row("c")], 1);
   });
-  const snapshot = await listAccountRecords("owner-a");
-  assert.equal(snapshot.complete, true);
-  assert.deepEqual(snapshot.requests.map(({ id }) => id), ["a", "b", "c"]);
+  const first = await listAccountRecords("owner-a");
+  assert.equal(first.complete, false);
+  assert.deepEqual(first.nextCursor, { property: null, request: "b" });
+  const next = await listAccountRecords("owner-a", first.nextCursor);
+  assert.equal(next.complete, true);
+  assert.deepEqual([...first.requests, ...next.requests].map(({ id }) => id), ["a", "b", "c"]);
   assert.deepEqual(seen, ["gt.", "gt.b"]);
 });
 
@@ -67,4 +61,27 @@ test("an upstream page missing counted records produces an incomplete snapshot",
   ));
   const snapshot = await listAccountRecords("owner-a");
   assert.equal(snapshot.complete, false);
+});
+
+test("partial cloud settings and remote plaintext endpoints cannot select local Demo or send a service key", (context) => {
+  privateClientFixture(context);
+  delete process.env.NEXT_PUBLIC_SUPABASE_URL;
+  assert.equal(privateCloudConfigured(), false);
+  assert.equal(localStorageModeConfigured(), false);
+  for (const url of ["http://storage.example", "https://user@storage.example", "https://storage.example?key=fixture"]) {
+    process.env.NEXT_PUBLIC_SUPABASE_URL = url;
+    assert.throws(createRenoPrivateSupabase, /Private cloud data is unavailable/);
+  }
+});
+
+test("a failed database read uses one uncached request and rejects transport redirects", async (context) => {
+  privateClientFixture(context);
+  const read = context.mock.method(globalThis, "fetch", async (_input, init) => {
+    assert.equal(init.redirect, "error");
+    assert.equal(init.cache, "no-store");
+    return new Response("unavailable", { status: 503 });
+  });
+  const { error } = await createRenoPrivateSupabase().from("reno_requests").select("id").limit(1);
+  assert.ok(error);
+  assert.equal(read.mock.callCount(), 1);
 });

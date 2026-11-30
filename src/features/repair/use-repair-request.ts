@@ -1,8 +1,8 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import type { RepairRequest } from "@/features/account-data/store";
 import { useLocalStore, useSyncState } from "@/features/account-data/context";
+import type { RepairRequest } from "@/schemas/repair-request.schema";
 
 export function useRepairRequest(requestId: string) {
   const localStore = useLocalStore();
@@ -16,5 +16,5 @@ export function useRepairRequest(requestId: string) {
     return unsubscribe;
   }, [localStore, requestId]);
 
-  return [request?.id === requestId ? request : undefined, setRequest, syncState] as const;
+  return { request: request?.id === requestId ? request : undefined, sync: syncState };
 }

@@ -38,6 +38,12 @@ export class QwenUnknownOutcome extends RepairApiError {
   }
 }
 
+export class RetryablePreparationError extends RepairApiError {
+  constructor(status: 409 | 503, message: string) {
+    super(status, message);
+  }
+}
+
 function validateOutcome(value: unknown): { state: string; request?: unknown; status?: number; message?: string } {
   if (typeof value !== "object" || value === null || !("state" in value) || typeof value.state !== "string") {
     throw new RepairApiError(503, "Analysis could not check its saved operation. Check again shortly.");
@@ -86,7 +92,8 @@ export async function claimRepairOperation(key: OperationKey, options: {
     case "unknown":
       throw new QwenUnknownOutcome();
     case "failed":
-      throw new RepairApiError(result.status === 429 ? 429 : 502, result.message || "The saved analysis operation failed.");
+      throw new RepairApiError(result.status === 429 || result.status === 503 || result.status === 409 ? result.status : 502,
+        result.message || "The saved analysis operation failed.");
     case "not_found":
       throw new RepairApiError(404, "This repair or its home is no longer available.");
     case "stale":
@@ -111,11 +118,13 @@ export async function finishRepairOperation(key: OperationKey, result:
 ): Promise<OperationOutcome> {
   const outcome = "data" in result ? "complete" : result.error instanceof QwenUnknownOutcome ? "unknown" : "failed";
   const error = "error" in result && result.error instanceof RepairApiError ? result.error : undefined;
+  const category = outcome === "complete" ? null : outcome === "unknown" ? "provider_outcome_unknown"
+    : error instanceof RetryablePreparationError ? "pre_dispatch_retryable" : "operation_failed";
   const { data, error: databaseError } = await createRenoPrivateSupabase().rpc("reno_finish_repair_operation", {
     ...operationKey(key),
     p_outcome: outcome,
     p_data: "data" in result ? result.data : null,
-    p_error_category: outcome === "complete" ? null : outcome === "unknown" ? "provider_outcome_unknown" : "operation_failed",
+    p_error_category: category,
     p_error_status: error?.status ?? null,
     p_error_message: error?.message ?? null,
     p_usage: usage ?? null,
@@ -138,6 +147,6 @@ export async function finishRepairOperation(key: OperationKey, result:
 export async function beginQwenDispatch(key: OperationKey) {
   const { data, error } = await createRenoPrivateSupabase().rpc("reno_begin_qwen_dispatch", operationKey(key))
     .abortSignal(AbortSignal.timeout(5_000));
-  if (error) throw new RepairApiError(503, "Analysis could not verify its reservation before dispatch.");
+  if (error) throw new RetryablePreparationError(503, "Analysis could not verify its reservation before dispatch.");
   if (data !== true) throw new RepairApiError(409, "This analysis changed or expired before sending a model request.");
 }

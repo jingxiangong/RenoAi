@@ -46,6 +46,7 @@
 }
 .social-login-list form { width: 100%; }
 .login-error { margin: 0; color: #a53318; font-size: 13px; line-height: 18px; text-align: center; }
+.login-privacy { align-self: center; padding: 8px 12px; color: #203a5f; font-size: 13px; text-decoration: underline; text-underline-offset: .16em; }
 .social-login-button {
   display: flex;
   width: 100%;

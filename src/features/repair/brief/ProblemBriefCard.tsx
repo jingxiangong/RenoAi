@@ -1,8 +1,8 @@
-import Image from "next/image";
+import { ChevronDown } from "lucide-react";
 import type { ProblemBrief } from "@/schemas/problem-brief.schema";
 import type { MediaItem } from "@/schemas/project-brief.schema";
 import type { ReactNode } from "react";
-import { EvidencePhoto } from "../project/EvidencePhoto";
+import { EvidencePhoto } from "../evidence/EvidencePhoto";
 
 export function ProblemBriefCard({
   brief,
@@ -51,7 +51,7 @@ export function ProblemBriefCard({
       </div>
       {extraDetails.length > 0 && onToggle && <button className="analysis-more-toggle" type="button" aria-expanded={expanded} onClick={onToggle}>
         More details...
-        <Image className={expanded ? "open" : ""} src="/analysis/issue-chevron.svg" alt="" width={8} height={5} />
+        <ChevronDown aria-hidden size={12} strokeWidth={1.75} />
       </button>}
       {footer}
     </section>

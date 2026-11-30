@@ -1,3 +1,11 @@
+.contractor-shell { width: 100%; max-width: var(--app-width); min-height: 100svh; margin: 0 auto; padding-bottom: calc(94px + env(safe-area-inset-bottom)); background: var(--paper); }
+.contractor-topbar { position: sticky; top: 0; z-index: 10; display: flex; height: 66px; align-items: center; justify-content: space-between; gap: 12px; padding: env(safe-area-inset-top) 18px 0; border-bottom: 1px solid rgba(222, 219, 210, .76); background: rgba(244, 241, 234, .9); backdrop-filter: blur(16px); }
+.contractor-brand { display: flex; min-width: 0; align-items: center; gap: 8px; font-size: 19px; font-weight: 750; letter-spacing: -.5px; }
+.contractor-brand img { width: 31px; height: 31px; flex: 0 0 31px; object-fit: contain; }
+.contractor-signout { display: grid; width: 40px; height: 40px; padding: 0; place-items: center; border: 1px solid var(--line); border-radius: 999px; color: var(--ink); background: rgba(255, 255, 255, .72); cursor: pointer; }
+.contractor-signout:focus-visible { outline: 3px solid rgba(23, 77, 58, .16); outline-offset: 2px; }
+.contractor-main { width: 100%; padding: 24px 18px 42px; }
+
 .eyebrow { color: var(--green); font-size: 11px; font-weight: 750; letter-spacing: .16em; text-transform: uppercase; }
 
 .section-label { margin-bottom: 10px; color: var(--muted); font-size: 12px; font-weight: 700; letter-spacing: .02em; }
@@ -18,5 +26,3 @@
 .detail strong { line-height: 1.4; overflow-wrap: anywhere; }
 .badge { display: inline-flex; padding: 6px 10px; border-radius: 999px; color: var(--green); background: var(--mint); font-size: 12px; font-weight: 700; }
 .muted { color: var(--muted); }
-
-.empty { padding: 42px 20px; border: 1px dashed #c8c5bd; border-radius: 18px; color: var(--muted); text-align: center; }

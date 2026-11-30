@@ -13,13 +13,15 @@ test("signed upload and cloud deep links are available only to their account", a
   await privacy.click();
   await expect(demoPhotoNote).toBeVisible();
   await privacy.click();
-  await expect(page.getByRole("button", { name: "Add photos", exact: true })).toBeVisible();
+  const addPhotos = page.getByRole("button", { name: "Add photos", exact: true });
+  await expect(addPhotos).toBeEnabled();
   const buffer = await sharp({ create: { width: 320, height: 240, channels: 3, background: "#525672" } }).jpeg().toBuffer();
   await page.locator('input[type="file"]').setInputFiles([1, 2].map((number) => ({
     name: `fixture-${number}.jpg`, mimeType: "image/jpeg", buffer,
   })));
+  await expect(addPhotos).toBeDisabled();
   const signedUpload = page.waitForResponse((response) => new URL(response.url()).pathname.includes("/object/upload/sign/"));
-  const extraction = await submitRepair(page, "My door rubs against the floor and will not close properly.");
+  const extraction = await submitRepair(page, "My door rubs against the floor and will not close properly. I want to repair it.");
   expect((await signedUpload).ok()).toBe(true);
   const scopeA = (await extraction.allHeaders())["x-reno-cache-scope"];
   await expect(page).toHaveURL(/\/clarify(?:\?|$)/);
@@ -37,7 +39,7 @@ test("signed upload and cloud deep links are available only to their account", a
     await review.evaluate(() => localStorage.clear());
     await review.goto(reviewUrl);
     await expect(review.getByRole("button", { name: "Edit", exact: true })).toBeVisible();
-    await review.getByRole("button", { name: "Continue", exact: true }).click();
+    await review.getByRole("button", { name: "Confirm and generate report" }).click();
     await expect(review).toHaveURL(/\/result(?:\?|$)/);
     await expect(review.getByRole("heading", { name: "Door", exact: true })).toBeVisible();
     const resultUrl = review.url();
@@ -56,6 +58,14 @@ test("signed upload and cloud deep links are available only to their account", a
 
     const firstSnapshot = await page.request.get(`${baseURL}/api/data`, { headers: { "x-reno-cache-scope": scopeA } });
     expect(firstSnapshot.ok()).toBe(true);
+    const snapshotTag = firstSnapshot.headers().etag;
+    expect(snapshotTag).toMatch(/^"[a-f0-9]{32}"$/);
+    const unchanged = await page.request.get(`${baseURL}/api/data`, {
+      headers: { "x-reno-cache-scope": scopeA, "if-none-match": snapshotTag },
+    });
+    expect(unchanged.status()).toBe(304);
+    expect(unchanged.headers()["cache-control"]).toBe("private, no-store");
+    expect(await unchanged.text()).toBe("");
     const accountData = await firstSnapshot.json();
     const record = accountData.requests.find(({ id }) => id === requestId);
     const home = accountData.properties.find(({ id }) => id === record.property_id);
@@ -76,6 +86,11 @@ test("signed upload and cloud deep links are available only to their account", a
       await expect(second.getByText("Project not found.", { exact: true })).toBeVisible();
 
       const headers = { "x-reno-cache-scope": scopeB };
+      const differentAccount = await second.request.get(`${baseURL}/api/data`, {
+        headers: { ...headers, "if-none-match": snapshotTag },
+      });
+      expect(differentAccount.status()).toBe(200);
+      expect((await differentAccount.json()).requests).toEqual([]);
       const attempt = await second.request.patch(`${baseURL}/api/uploads`, {
         headers,
         data: { requestId, path: record.evidence.photos[0].storage_path },

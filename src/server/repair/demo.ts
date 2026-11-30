@@ -1,45 +1,15 @@
 import { MAX_BRIEF_FIELD_LENGTH, type ProblemAnalysis, type ProblemBrief } from "@/schemas/problem-brief.schema";
 import type { RepairResult } from "@/schemas/repair-result.schema";
+import { affectedItemQuestion, isUnknownDetail, repairGoalQuestion, repairLocationQuestion, symptomsQuestion } from "./clarification";
 import type { ProblemAnalysisInput } from "./inputs";
+import { electricalWords, hazardAssessment, problemSafetyText, socketWords } from "./safety";
 
 const tapWords = /\b(?:tap|faucet)\b|水龙头/i;
-const socketWords = /\b(?:sockets?|outlets?|power points?|plug points?)\b|插座/iu;
-const electricalWords = /\b(?:sockets?|outlets?|power points?|plug points?|switch(?:es)?|electrical|wires?|wiring|circuit breakers?|down[ -]?lights?|ceiling lights?|light fittings?|light fixtures?)\b|插座|电线|电气|触电/iu;
 const doorWords = /\b(?:doors?|hinges?)\b|门/iu;
 const doorAlignment = /\b(?:rub(?:s|bing)?|scrap(?:e|es|ing)|sticking|sticks|misalign(?:ed|ment)|sagging|(?:will not|does not|won't|doesn't|cannot|can't) close)\b/iu;
-const uncertainDoor = /\b(?:not|no|never) (?:rubbing|scraping|sticking|sagging)\b|\b(?:not sure|doors|sliding|bifold|fire rated|fire door|main door|glass|cabinet|tap|faucet|door handle|door lock|door closer|crack(?:ed)?|broken|swollen|rotten|replace|replacement)\b/iu;
-const symptomsOfFire = /\b(?:sparks?|sparking|smoke|smoking|flames?|on fire|fire started|burn(?:t|ing) (?:smell|odou?r)|smells? (?:(?:of|like) )?burn(?:t|ing)|arcing)\b|冒火花|火花|冒烟|起火|烧焦|焦味/iu;
+const uncertainDoor = /\b(?:not|no|never) (?:rubbing|scraping|sticking|sagging)\b|\b(?:not sure|doors|sliding|bifold|fire rated|fire door|main door|glass|cabinet|tap|faucet|door handle|door lock|door closer|crack(?:ed)?|broken|swollen|rotten|replace|replacement)\b|换掉|更换|想换/iu;
+const inspectionGoal = /\b(?:inspect|check|assess)\b|检查|查看|先看/iu;
 
-export function hazardAssessment(text: string): RepairResult | undefined {
-  const fire = symptomsOfFire.test(text);
-  const electricalHazard = /\b(?:electrical hazard|electric(?:al)? shock|exposed (?:live )?wires?|live wires?|electrocut(?:ed|ion))\b|触电|裸露电线/iu.test(text)
-    || (electricalWords.test(text) && /\b(?:water|wet|damp|moisture|flood(?:ed|ing)?|burnt|charred|scorch(?:ed|ing)?|crackl(?:es?|ing)|overheat(?:ed|ing)?|hot to (?:the )?touch)\b|浸水|进水|潮湿|烧焦/iu.test(text));
-  if (fire || electricalHazard) {
-    return {
-      likely_issue: "Possible fire or electrical hazard",
-      urgency: "High",
-      recommended_work: "Keep clear of the affected area and stop using the equipment. If there is smoke, fire, or immediate danger, leave the area and contact local emergency services. Keep people away from wet or damaged electrical equipment and arrange an urgent inspection by a licensed electrician.",
-      estimated_duration: "To be confirmed after urgent inspection",
-      site_visit_required: true,
-      confidence: "Low",
-    };
-  }
-  if (/\b(?:serious property hazard|gas leak|smell(?:s)? (?:of |like )?gas|gas smell|suspected gas|burst pipe|major leak|flooding|load[- ]bearing crack|structural crack|crack (?:in|on) (?:a |the )?load[- ]bearing|rapidly widening crack|sagging ceiling|ceiling (?:has )?collapsed|bulging wall|exposed rebar)\b|煤气泄漏|燃气泄漏|水管爆裂|结构裂缝|天花板坍塌/iu.test(text)) {
-    return {
-      likely_issue: "Potential serious property hazard",
-      urgency: "High",
-      recommended_work: "Keep clear of the affected area and arrange an urgent professional inspection. Leave the area and contact local emergency services if there is an immediate danger.",
-      estimated_duration: "To be confirmed after urgent inspection",
-      site_visit_required: true,
-      confidence: "Low",
-    };
-  }
-}
-
-export function problemSafetyText(brief: ProblemBrief, description = "", additionalEvidence: readonly string[] = []) {
-  return [description, brief.affected_item, brief.observed_problem, brief.condition, brief.customer_goal,
-    brief.location, ...Object.values(brief.dynamic_details), ...additionalEvidence].join(" ");
-}
 const locationWords = /(bedroom|bathroom|kitchen|living room|balcony|卧室|厕所|浴室|厨房|客厅)/;
 const locations: Record<string, string> = {
   卧室: "Bedroom",
@@ -54,56 +24,60 @@ function inferItem(text: string, category: string | undefined, hazardous: boolea
     if (socketWords.test(text)) return "Power socket";
     return "Electrical fixture";
   }
-  if (category?.includes("water")) {
-    if (tapWords.test(text)) return "Tap";
-    if (/sink|basin|水槽/.test(text)) return "Sink / drainage";
-    if (/pipe|水管/.test(text)) return "Pipe";
-    return "Plumbing fixture";
-  }
 
-  if (category?.includes("electrical")) {
-    if (/\bdown[ -]?light\b|筒灯/.test(text)) return "Downlight";
-    if (/light|lamp|灯/.test(text)) return "Light fitting";
-    if (/switch|开关/.test(text)) return "Light switch";
-    if (socketWords.test(text)) return "Power socket";
-    return "Electrical fixture";
-  }
-
-  if (category?.includes("door") || category?.includes("cabinet")) {
-    return /cabinet|cupboard|柜/.test(text) ? "Cabinet" : "Door";
-  }
-
-  if (category?.includes("wall") || category?.includes("ceiling")) {
-    return /ceiling|天花/.test(text) ? "Ceiling" : "Wall";
-  }
-
-  if (category?.includes("tile") || category?.includes("floor")) {
-    return /tile|瓷砖/.test(text) ? "Floor tile" : "Flooring";
-  }
-
-  if (/\bdown[ -]?light\b|筒灯/.test(text)) return "Downlight";
+  if (socketWords.test(text)) return "Power socket";
+  if (/\bdown[ -]?lights?\b|筒灯/.test(text)) return "Downlight";
+  if (tapWords.test(text)) return "Tap";
+  if (/\b(?:sinks?|basins?)\b|水槽/.test(text)) return "Sink / drainage";
+  if (/\b(?:pipes?|plumbing)\b|水管/.test(text)) return "Pipe";
+  if (/\b(?:cabinet|cupboard)\b|柜/.test(text)) return "Cabinet";
   if (doorWords.test(text)) return "Door";
-  if (/leak|water|pipe|tap|漏水|水管|水龙头/.test(text)) {
-    return tapWords.test(text) ? "Tap" : "Pipe";
-  }
-  if (socketWords.test(text) || /power|switch|electric|电/.test(text)) return "Power socket";
-  if (/wall|ceiling|crack|paint|墙|天花/.test(text)) return "Wall / ceiling";
-  if (/tile|floor|瓷砖|地板/.test(text)) return "Tiles / floor";
-  if (/aircon|air conditioner|空调/.test(text)) return "Air conditioner";
+  if (/\b(?:aircon|air conditioner)\b|空调/.test(text)) return "Air conditioner";
+  if (/\b(?:lights?|lamps?)\b|灯/.test(text)) return "Light fitting";
+  if (/\b(?:switch|switches)\b|开关/.test(text)) return "Light switch";
+  if (electricalWords.test(text)) return "Electrical fixture";
+  if (/\bceiling\b|天花/.test(text)) return "Ceiling";
+  if (/\bwalls?\b|墙/.test(text)) return "Wall";
+  if (/\btiles?\b|瓷砖/.test(text)) return "Floor tile";
+  if (/\bfloor(?:ing|s)?\b|地板/.test(text)) return "Flooring";
+  if (/leak|water|漏水/.test(text)) return "Plumbing fixture";
+  if (category?.includes("electrical")) return "Electrical fixture";
+  if (category?.includes("water")) return "Plumbing fixture";
+  if (category?.includes("door") || category?.includes("cabinet")) return "Door / cabinet";
+  if (category?.includes("wall") || category?.includes("ceiling")) return "Wall / ceiling";
+  if (category?.includes("tile") || category?.includes("floor")) return "Tiles / floor";
   return "Unknown item";
+}
+
+const intent = /\b(?:please|(?:want|would like|need|hope|prefer) to|can (?:you|someone)|could (?:you|someone)|looking to|plan to)\s+(?:(?:get|have)\s+\w+\s+)?(?:inspect|check|assess|replace|repair|fix|adjust)\b|(?:想|希望|需要|打算|请人)(?:先)?(?:检查|查看|更换|换掉|换|维修|修理|修|调整)/iu;
+
+function inferGoal(text: string, directAnswer = false) {
+  const choice = text.match(intent) ?? text.match(/\bneeds? (?:a |an )?(?:(?:small|minor|hinge|alignment|door) )*adjustment\b/iu);
+  if (directAnswer && (choice || /^\s*(?:inspect|check|assess|replace|repair|fix|adjust)\b|^\s*(?:检查|查看|更换|换掉|换|维修|修理|修|调整)/iu.test(text))) {
+    return text.trim().slice(0, MAX_BRIEF_FIELD_LENGTH);
+  }
+  if (choice?.index !== undefined) {
+    return text.slice(choice.index).split(/[.!?。！？\n]/u)[0].trim().slice(0, MAX_BRIEF_FIELD_LENGTH);
+  }
 }
 
 export function demoAnalysis(input: ProblemAnalysisInput): ProblemAnalysis {
   const description = input.description.trim();
-  const clarification = input.clarification?.trim();
-  const text = `${input.description} ${input.clarification || ""}`.toLowerCase();
+  const answers = input.clarification_history ?? [];
+  const clarification = answers.map(({ answer }) => answer).join("\n");
+  const text = `${description}\n${clarification}`.toLowerCase();
   const existingBrief = input.existing_problem_brief;
   const hazard = hazardAssessment(text);
+  const answerTo = (question: string) => {
+    const answer = answers.find((entry) => entry.question === question)?.answer.trim();
+    return answer && !isUnknownDetail(answer) ? answer : undefined;
+  };
 
   let item = inferItem(text, input.category_hint?.toLowerCase(), Boolean(hazard));
   if (item === "Unknown item" && existingBrief?.affected_item && existingBrief.affected_item !== "Unknown") {
     item = existingBrief.affected_item;
   }
+  if (!hazard) item = answerTo(affectedItemQuestion) ?? item;
 
   const locationMatch = text.match(locationWords)?.[1];
   let location = locationMatch
@@ -112,16 +86,23 @@ export function demoAnalysis(input: ProblemAnalysisInput): ProblemAnalysis {
   if (location === "Unknown" && existingBrief?.location && existingBrief.location !== "Unknown") {
     location = existingBrief.location;
   }
+  if (location === "Unknown") location = answerTo(repairLocationQuestion) ?? location;
+
+  const clarifiedGoal = answers.map(({ question, answer }) => inferGoal(answer, question === repairGoalQuestion)).find(Boolean);
+  const goal = clarifiedGoal ?? inferGoal(description) ?? existingBrief?.customer_goal;
+  const customerGoal = hazard ? "Arrange an urgent safety assessment" : goal && !isUnknownDetail(goal) ? goal : "Unknown";
 
   const missingQuestions: string[] = [];
   if (!hazard) {
-    if (item === "Unknown item") missingQuestions.push("Which item or fixture is affected?");
-    if (location === "Unknown") missingQuestions.push("Where in the home is the issue located?");
-    if (description.length < 12) missingQuestions.push("What happened, and what is the item doing now?");
+    if (item === "Unknown item") missingQuestions.push(affectedItemQuestion);
+    if (location === "Unknown") missingQuestions.push(repairLocationQuestion);
+    if (description.length < 12) missingQuestions.push(symptomsQuestion);
   }
   const note = clarification || existingBrief?.condition || "Based on homeowner description";
   const condition = hazard ? `${hazard.likely_issue}. ${note}` : note;
-  const safeGoal = `Restore the ${item.toLowerCase()} to safe, normal working condition`;
+  const existingDetails = Object.entries(existingBrief?.dynamic_details ?? {})
+    .filter(([key]) => key !== "selected_issue_type" && key !== "issue_type_source")
+    .slice(0, 18);
 
   return {
     problem_brief: {
@@ -130,15 +111,13 @@ export function demoAnalysis(input: ProblemAnalysisInput): ProblemAnalysis {
       property: input.property.home_type,
       location,
       affected_item: item,
-      observed_problem: description || existingBrief?.observed_problem || "Unknown",
+      observed_problem: answerTo(symptomsQuestion) || description || existingBrief?.observed_problem || "Unknown",
       condition: condition.slice(0, MAX_BRIEF_FIELD_LENGTH),
-      customer_goal: existingBrief?.customer_goal && existingBrief.customer_goal !== "Unknown"
-        ? existingBrief.customer_goal
-        : hazard ? "Arrange an urgent safety assessment" : safeGoal.slice(0, MAX_BRIEF_FIELD_LENGTH),
+      customer_goal: customerGoal,
       dynamic_details: {
-        ...(existingBrief?.dynamic_details || {}),
+        ...Object.fromEntries(existingDetails),
         selected_issue_type: input.category_hint || null,
-        issue_type_source: input.category_hint ? "user_selected" : "ai_inferred",
+        issue_type_source: input.category_hint ? "user_selected" : "rule_inferred",
       },
     },
     is_complete: missingQuestions.length === 0,
@@ -166,7 +145,8 @@ export function demoRepair(brief: ProblemBrief, description?: string): RepairRes
     };
   }
 
-  if (doorWords.test(brief.affected_item) && !electricalWords.test(text) && !uncertainDoor.test(`${text} ${goal}`)) {
+  if (doorWords.test(brief.affected_item) && !electricalWords.test(text)
+    && !isUnknownDetail(goal) && !inspectionGoal.test(goal) && !uncertainDoor.test(`${text} ${goal}`)) {
     const looseHinge = /\b(?:loose door hinge|door hinge (?:is )?loose|hinge is loose|hinge needs tightening)\b/.test(text);
     if (doorAlignment.test(text) || looseHinge) {
       return {
@@ -183,6 +163,7 @@ export function demoRepair(brief: ProblemBrief, description?: string): RepairRes
   }
 
   if (tapWords.test(brief.affected_item) && /\b(?:leak(?:s|ing)?|drip(?:s|ping)?)\b/.test(text)
+    && !isUnknownDetail(goal) && !inspectionGoal.test(goal)
     && !/\b(?:hidden|concealed|behind (?:the )?wall|pipe|socket|door|not (?:leaking|dripping))\b/.test(text)) {
     const replace = /\breplace\b/.test(goal) && !/\b(?:not|never) replace\b/.test(goal);
     return {

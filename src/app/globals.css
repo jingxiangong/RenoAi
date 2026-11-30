@@ -1,16 +1,2 @@
-/* Load shared styles first and keep responsive and print overrides last. */
 @import "../styles/base.css";
-@import "../styles/shared-ui.css";
 @import "./login/login.css";
-@import "../features/onboarding/onboarding.css";
-@import "../components/mobile-shell.css";
-@import "./home/home.css";
-@import "../features/repair/input/repair-input.css";
-@import "../features/requests/requests.css";
-@import "../features/repair/processing/processing.css";
-@import "../features/repair/brief/brief.css";
-@import "../features/repair/project/result.css";
-@import "./settings/settings.css";
-@import "../components/app-shell.css";
-@import "../features/repair/project/contractor.css";
-@import "../styles/layout-overrides.css";

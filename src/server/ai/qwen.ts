@@ -4,7 +4,7 @@ import type { ZodType } from "zod";
 import { readBoundedJson } from "@/server/http/bounded-body";
 import { RepairApiError } from "@/server/http/repair-error";
 import { getAnalysisAvailability } from "./config";
-import { QwenUnknownOutcome, type QwenStage, type QwenUsage, type ProviderReceipt } from "./qwen-quota";
+import { QwenUnknownOutcome, RetryablePreparationError, type QwenStage, type QwenUsage, type ProviderReceipt } from "./qwen-quota";
 
 const DEFAULT_MODEL = "qwen3.7-flash";
 const MAX_INPUT_TEXT_LENGTH = 12_000;
@@ -15,13 +15,26 @@ function providerError(status: number) {
   switch (status) {
     case 401:
     case 403:
-      return new RepairApiError(502, `Qwen denied access (HTTP ${status}). Check the API key, endpoint region, and model access in Alibaba Cloud Model Studio.`);
     case 404:
-      return new RepairApiError(502, "Qwen could not find the endpoint or model (HTTP 404). Check QWEN_BASE_URL and QWEN_MODEL.");
+      return new RepairApiError(502, "Live analysis is temporarily unavailable. The operation was recorded.");
     case 429:
       return new RepairApiError(429, "Qwen is limiting requests (HTTP 429). The operation was recorded.");
     default:
       return new RepairApiError(502, `Qwen rejected the repair request (HTTP ${status}).`);
+  }
+}
+
+function completionEndpoint() {
+  try {
+    const url = new URL(process.env.QWEN_BASE_URL?.trim() || "https://dashscope-intl.aliyuncs.com/compatible-mode/v1");
+    const loopback = ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname);
+    if ((url.protocol !== "https:" && !(url.protocol === "http:" && loopback)) || url.username || url.password || url.search || url.hash) {
+      throw new Error("Invalid model endpoint");
+    }
+    url.pathname = `${url.pathname.replace(/\/+$/, "")}/chat/completions`;
+    return url;
+  } catch {
+    throw new RetryablePreparationError(503, "Live AI is unavailable.");
   }
 }
 
@@ -31,27 +44,28 @@ export type QwenCallbacks = {
   onReceipt: (receipt: ProviderReceipt) => void;
 };
 
-export async function requestQwen<T>({ stage, system, input, schema, images = [], callbacks }: {
+export async function requestQwen<T>({ stage, system, input, schema, prepareImages, callbacks }: {
   stage: QwenStage;
   system: string;
   input: object;
   schema: ZodType<T>;
-  images?: string[];
+  prepareImages?: () => Promise<string[]>;
   callbacks: QwenCallbacks;
 }): Promise<T> {
   const apiKey = process.env.QWEN_API_KEY?.trim();
   const availability = getAnalysisAvailability();
   if (!apiKey || availability.mode !== "live" || !availability.available) {
-    throw new RepairApiError(503, "Live AI is unavailable.");
+    throw new RetryablePreparationError(503, "Live AI is unavailable.");
   }
-  const baseURL = process.env.QWEN_BASE_URL?.trim() || "https://dashscope-intl.aliyuncs.com/compatible-mode/v1";
-  const defaultModel = process.env.QWEN_MODEL || DEFAULT_MODEL;
-  const model = stage === "repair" ? process.env.QWEN_REPAIR_MODEL || defaultModel : defaultModel;
+  const endpoint = completionEndpoint();
+  const defaultModel = process.env.QWEN_MODEL?.trim() || DEFAULT_MODEL;
+  const model = stage === "repair" ? process.env.QWEN_REPAIR_MODEL?.trim() || defaultModel : defaultModel;
   const promptInput = JSON.stringify(input);
   if (promptInput.length > MAX_INPUT_TEXT_LENGTH) {
     throw new RepairApiError(400, "The repair brief is too long. Shorten the details and try again.");
   }
 
+  const images = prepareImages ? await prepareImages() : [];
   const body = JSON.stringify({
     model,
     max_tokens: MAX_OUTPUT_TOKENS,
@@ -73,8 +87,9 @@ export async function requestQwen<T>({ stage, system, input, schema, images = []
   const signal = AbortSignal.timeout(30_000);
   let response: Response;
   try {
-    response = await fetch(`${baseURL.replace(/\/$/, "")}/chat/completions`, {
+    response = await fetch(endpoint, {
       method: "POST",
+      cache: "no-store",
       redirect: "error",
       headers: { "Content-Type": "application/json", Authorization: `Bearer ${apiKey}` },
       signal,
@@ -92,7 +107,7 @@ export async function requestQwen<T>({ stage, system, input, schema, images = []
 
   let choice: { message?: { content?: unknown }; finish_reason?: string } | undefined;
   try {
-    const payload = await readBoundedJson(response, MAX_PROVIDER_RESPONSE_BYTES) as { choices?: typeof choice[]; usage?: unknown };
+    const payload = await readBoundedJson(response, MAX_PROVIDER_RESPONSE_BYTES, signal) as { choices?: typeof choice[]; usage?: unknown };
     const usage = parseUsage(payload?.usage);
     if (usage) callbacks.onUsage(usage);
     choice = payload?.choices?.[0];

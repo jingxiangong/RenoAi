@@ -45,6 +45,11 @@ test("home area guidance stays readable in a narrow viewport", async ({ context,
   await page.setViewportSize({ width: 320, height: 420 });
   await signInLocally(context, baseURL, "onboarding-width-fixture");
   await page.goto("/onboarding");
+  const firstType = page.getByRole("radio", { name: "HDB" });
+  await firstType.focus();
+  await firstType.press("ArrowDown");
+  await expect(page.getByRole("radio", { name: "Condo" })).toBeChecked();
+  await expect(page.getByRole("radio", { name: "Condo" })).toBeFocused();
   await page.getByRole("button", { name: "Continue" }).click();
 
   const hint = page.getByText(/neighborhood or town/);
@@ -59,9 +64,19 @@ test("home area guidance stays readable in a narrow viewport", async ({ context,
 
   const area = page.getByRole("textbox", { name: "Home area" });
   await expect(area).toHaveAccessibleDescription(/neighborhood or town/);
+  await area.fill("   ");
+  await page.getByRole("button", { name: "Get Started" }).click();
+  await expect(page.getByRole("alert").filter({ hasText: "Enter your neighborhood or town." })).toBeVisible();
+  await expect(area).toBeFocused();
   await area.fill("Tampines");
   await page.getByRole("button", { name: "Get Started" }).click();
   await expect(page.getByRole("heading", { name: "What needs fixing?" })).toBeVisible();
+  await page.goto("/onboarding");
+  await expect(page).toHaveURL(/\/home$/);
+  await expect(page.getByRole("button", { name: "Condo · My Home", exact: true })).toBeVisible();
+  await page.goto("/onboarding?mode=new");
+  await page.getByRole("link", { name: "Cancel adding home" }).click();
+  await expect(page).toHaveURL(/\/home$/);
 });
 
 test("short-screen Demo keeps the confirmed brief, original home and account boundary", async ({ context, page, baseURL }) => {
@@ -73,6 +88,7 @@ test("short-screen Demo keeps the confirmed brief, original home and account bou
   await privacy.click();
   await expect(page.getByText(/Preset repair rules choose questions and suggestions/)).toBeVisible();
   await expect(page.getByText("Photo uploads are off for this demo.")).toBeVisible();
+  await expect(page.getByRole("link", { name: "Privacy notice" })).toHaveAttribute("href", "/privacy");
   await privacy.click();
   await expect(page.getByRole("button", { name: "Add photos" })).toHaveCount(0);
   const voice = page.getByRole("button", { name: "Start voice input" });
@@ -84,7 +100,7 @@ test("short-screen Demo keeps the confirmed brief, original home and account bou
   await expect(propertyOption).toBeFocused();
   await propertyOption.press("Escape");
   await expect(propertyTrigger).toBeFocused();
-  const extraction = await submitRepair(page, "My door rubs against the floor and will not close properly.");
+  const extraction = await submitRepair(page, "My door rubs against the floor and will not close properly. I want to repair it.");
   const originalScope = (await extraction.allHeaders())["x-reno-cache-scope"];
   expect(originalScope).toBeTruthy();
 
@@ -118,7 +134,7 @@ test("short-screen Demo keeps the confirmed brief, original home and account bou
   await page.getByRole("button", { name: "Edit", exact: true }).click();
   await page.getByRole("textbox", { name: "affected item" }).fill("Discarded fixture");
   await page.getByRole("button", { name: "Cancel", exact: true }).click();
-  await page.getByRole("button", { name: "Continue", exact: true }).click();
+  await page.getByRole("button", { name: "Confirm and generate report" }).click();
   await expect(page).toHaveURL(/\/result(?:\?|$)/);
   await expect(page.getByRole("heading", { name: "Door", exact: true })).toBeVisible();
   await expect(page.getByText("Demo assessment", { exact: true })).toBeVisible();
@@ -151,8 +167,15 @@ test("short-screen Demo keeps the confirmed brief, original home and account bou
   await page.getByRole("button", { name: "Edit", exact: true }).click();
   await page.getByRole("textbox", { name: "affected item" }).fill("Saved fixture");
   await page.getByRole("button", { name: "Save changes" }).click();
-  await page.getByRole("button", { name: "Continue", exact: true }).click();
+  await page.getByRole("button", { name: "Confirm and generate report" }).click();
   await expect(page.getByRole("heading", { name: "Saved fixture", exact: true })).toBeVisible();
+  await page.getByRole("link", { name: "Back to saved requests" }).click();
+  page.once("dialog", (dialog) => dialog.accept());
+  await page.getByRole("button", { name: /delete .*saved fixture/i }).click();
+  await expect(page.getByRole("heading", { name: /saved fixture/i })).toHaveCount(0);
+  await page.reload();
+  await expect(page.getByRole("heading", { name: /bedroom door/i })).toBeVisible();
+  await expect(page.getByRole("heading", { name: /saved fixture/i })).toHaveCount(0);
 
   await signInLocally(context, baseURL, "test-b");
   for (const path of privatePostEndpoints) {
@@ -245,9 +268,9 @@ test("history signs thumbnails only near the viewport", async ({ context, page, 
 test("both reports print five complete recommendations and two photos on A4 and Letter", async ({ context, page, baseURL }, testInfo) => {
   await signInLocally(context, baseURL, "print-fixture");
   await addHome(page, "HDB", "Print fixture");
-  await submitRepair(page, "My bedroom door rubs against the floor and will not close properly.");
+  await submitRepair(page, "My bedroom door rubs against the floor and will not close properly. I want to repair it.");
   await expect(page).toHaveURL(/\/review(?:\?|$)/);
-  await page.getByRole("button", { name: "Continue", exact: true }).click();
+  await page.getByRole("button", { name: "Confirm and generate report" }).click();
   await expect(page).toHaveURL(/\/result(?:\?|$)/);
   await expect(page.getByRole("heading", { name: "Door", exact: true })).toBeVisible();
   const resultUrl = page.url();
@@ -298,8 +321,11 @@ test("both reports print five complete recommendations and two photos on A4 and 
   const photos = await Promise.all(["#50588d", "#9b7a48"].map((background) => (
     sharp({ create: { width: 1600, height: 1200, channels: 3, background } }).jpeg().toBuffer()
   )));
+  let allowDownloads;
+  const downloadsReady = new Promise((resolve) => { allowDownloads = resolve; });
   await page.route("**/synthetic-photo/*.jpg", async (route) => {
     expect((await route.request().allHeaders()).referer).toBeUndefined();
+    await downloadsReady;
     await route.fulfill({
       contentType: "image/jpeg",
       body: photos[route.request().url().endsWith("1.jpg") ? 0 : 1],
@@ -314,8 +340,12 @@ test("both reports print five complete recommendations and two photos on A4 and 
   };
   for (const [view, path] of Object.entries(views)) {
     await page.emulateMedia({ media: "screen" });
-    await page.goto(path);
+    await page.goto(path, { waitUntil: "domcontentloaded" });
     await expect(page.getByText("Demo assessment", { exact: true })).toBeVisible();
+    if (view === "homeowner") {
+      await expect(page.getByRole("button", { name: "Loading photos…", exact: true })).toBeDisabled();
+      allowDownloads();
+    }
     for (const number of [1, 2]) {
       await expect(page.getByRole("button", { name: `Open repair photo ${number}` })).toBeVisible();
       await expect.poll(() => page.getByAltText(`Repair photo ${number}`, { exact: true }).evaluate((image) => image.naturalWidth)).toBe(1600);
@@ -327,9 +357,15 @@ test("both reports print five complete recommendations and two photos on A4 and 
       expect(reads).toHaveLength(2);
       await page.getByRole("button", { name: "Open repair photo 1" }).click();
       await expect.poll(() => reads).toHaveLength(3);
-      await expect.poll(() => page.getByAltText("Repair photo 1", { exact: true }).evaluate((image) => image.naturalWidth)).toBe(1600);
+      const viewer = page.getByRole("dialog", { name: "Repair photo 1" });
+      await expect.poll(() => viewer.getByAltText("Repair photo 1 enlarged").evaluate((image) => image.naturalWidth)).toBe(1600);
+      await expect(viewer.getByRole("button", { name: "Close photo" })).toBeFocused();
+      await viewer.getByRole("button", { name: "Close photo" }).press("Escape");
+      await expect(viewer).toBeHidden();
+      await expect(page.getByRole("button", { name: "Open repair photo 1" })).toBeFocused();
     }
     await expect(page.getByText(/END FIFTH STEP/)).toBeVisible();
+    await expect(page.getByRole("button", { name: /export pdf|save pdf/i })).toBeEnabled();
     await page.emulateMedia({ media: "print" });
     await expect(page.getByRole("button", { name: /export pdf|save pdf/i })).toBeHidden();
     for (const format of ["A4", "Letter"]) {

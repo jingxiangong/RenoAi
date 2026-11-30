@@ -1,19 +1,14 @@
 import assert from "node:assert/strict";
-import { registerHooks } from "node:module";
+import "../support/register-app-modules.mjs";
 import { test } from "node:test";
 import { analysisSourceLabel } from "../../src/features/repair/project/report-presentation.ts";
 import { LiveProblemAnalysisSchema } from "../../src/schemas/problem-brief.schema.ts";
 import { LiveRepairResultSchema, RepairResultSchema } from "../../src/schemas/repair-result.schema.ts";
 
-registerHooks({
-  resolve(specifier, context, nextResolve) {
-    if (context.parentURL?.endsWith("/project-brief.schema.ts") && specifier.startsWith(".")) {
-      return nextResolve(`${specifier}.ts`, context);
-    }
-    return nextResolve(specifier, context);
-  },
-});
 const { ProjectBriefSchema } = await import("../../src/schemas/project-brief.schema.ts");
+const {
+  affectedItemQuestion, repairGoalQuestion, repairLocationQuestion, resolveClarification, symptomsQuestion,
+} = await import("../../src/server/repair/clarification.ts");
 
 const providerResult = {
   likely_issue: "Cause needs an inspection",
@@ -62,7 +57,7 @@ test("low-confidence and urgent provider output require on-site assessment", () 
 });
 
 test("model recommendations cannot supply an unverified price range", () => {
-  for (const amount of ["S$80–120", "SGD 80", "80 Singapore dollars", "80 dollars"]) {
+  for (const amount of ["S$80–120", "SGD 80", "80 Singapore dollars", "80 dollars", "80新币", "八十新加坡元", "￥８０"]) {
     const recommended_work = `Ask a contractor to inspect the area. The job should cost ${amount}.`;
     assert.equal(LiveRepairResultSchema.safeParse({ ...providerResult, recommended_work }).success, false, amount);
   }
@@ -81,6 +76,30 @@ test("live extraction accepts explicit unknowns but rejects blank factual fields
   assert.deepEqual(LiveProblemAnalysisSchema.parse({
     ...output, is_complete: true, missing_questions: ["When did this start?"],
   }).missing_questions, ["When did this start?"]);
+});
+
+test("live follow-up preserves provider questions and fills a missing question once", () => {
+  const initialRound = { source: "live", isLastRound: false, urgent: false };
+  const known = { ...problemBrief, customer_goal: "Repair the door", duration: "Unknown" };
+  const analysis = { problem_brief: known, is_complete: true, missing_questions: [] };
+  assert.deepEqual(resolveClarification(analysis, initialRound), analysis);
+
+  const options = [
+    ["affected_item", affectedItemQuestion], ["observed_problem", symptomsQuestion],
+    ["customer_goal", repairGoalQuestion], ["location", repairLocationQuestion],
+  ];
+  for (const [field, question] of options) {
+    const input = { ...analysis, problem_brief: { ...known, [field]: "Unknown" } };
+    assert.deepEqual(resolveClarification(input, initialRound), { ...input, is_complete: false, missing_questions: [question] });
+  }
+
+  const questions = ["Which part broke?", "Does the door close?", "Is it loose?", "Can the hinge move?"];
+  const input = { ...analysis, problem_brief: problemBrief, missing_questions: questions };
+  assert.deepEqual(resolveClarification(input, initialRound), { ...input, is_complete: false });
+  for (const skip of [{ isLastRound: true }, { urgent: true }]) {
+    assert.deepEqual(resolveClarification(input, { ...initialRound, ...skip }), { ...input, missing_questions: [] });
+  }
+  assert.equal(resolveClarification({ ...analysis, is_complete: false }, initialRound).missing_questions.length, 1);
 });
 
 test("saved safety guidance is distinguishable from Demo, model and legacy results", () => {

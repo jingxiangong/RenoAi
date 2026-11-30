@@ -22,6 +22,10 @@ const evidenceData = z.object({
     photos: z.array(z.unknown()).max(50).optional(),
   }).optional(),
 });
+const verificationClaim = z.discriminatedUnion("status", [
+  z.object({ status: z.literal("allowed"), content_type: z.enum(["image/jpeg", "image/png", "image/webp"]), declared_bytes: z.number().int().positive() }),
+  z.object({ status: z.enum(["not_found", "ready", "rate_limit"]) }),
+]);
 
 function isOwnedPath(ownerId: string, requestId: string, path: string) {
   return mediaPath.test(path) && path.startsWith(`${ownerId}/${requestId}/`);
@@ -32,11 +36,11 @@ function assertOwnedPath(ownerId: string, requestId: string, path: string) {
 }
 
 async function requestPaths(supabase: PrivateClient, ownerId: string, requestId: string) {
-  const { data, error } = await supabase.from("reno_requests").select("data")
+  const { data, error } = await supabase.from("reno_requests").select("evidence:data->evidence")
     .eq("owner_id", ownerId).eq("id", requestId).is("deleted_at", null).maybeSingle();
   if (error) throw error;
   if (!data) throw new RepairApiError(404, "Repair request not found.");
-  const parsed = evidenceData.safeParse(data.data);
+  const parsed = evidenceData.safeParse({ evidence: data.evidence ?? undefined });
   if (!parsed.success) throw new RepairApiError(409, "The saved attachments could not be read.");
   const paths = (items: unknown[]) => items.flatMap((item) => {
     const media = evidencePaths.safeParse(item);
@@ -44,6 +48,11 @@ async function requestPaths(supabase: PrivateClient, ownerId: string, requestId:
   });
   const photos = parsed.data.evidence?.photos ?? [];
   return { photos: paths(photos), photoCount: photos.length };
+}
+
+function enforceDailyEvidenceLimit(status: unknown, action: "upload" | "photo access") {
+  if (status === "daily_account_limit") throw new RepairApiError(429, `Your daily ${action} limit has been reached.`);
+  if (status === "daily_site_limit") throw new RepairApiError(429, `RenoAI has reached its daily ${action} limit.`);
 }
 
 async function cancel(supabase: PrivateClient, ownerId: string, requestId: string, paths: string[]) {
@@ -71,6 +80,7 @@ export async function prepareEvidenceUpload(ownerId: string, { requestId, conten
   if (status === "photo_limit") throw new RepairApiError(429, "A repair can have up to two photos.");
   if (status === "account_limit") throw new RepairApiError(429, "Your photo storage limit has been reached.");
   if (status === "site_limit") throw new RepairApiError(429, "Beta photo storage has reached its limit.");
+  enforceDailyEvidenceLimit(status, "upload");
   if (status !== "allowed") throw new Error("Unexpected photo reservation result.");
 
   try {
@@ -87,45 +97,32 @@ export async function prepareEvidenceUpload(ownerId: string, { requestId, conten
 export async function completeEvidenceUpload(ownerId: string, requestId: string, path: string) {
   assertOwnedPath(ownerId, requestId, path);
   const supabase = createRenoPrivateSupabase();
-  const request = await requestPaths(supabase, ownerId, requestId);
-  if (request.photos.includes(path)) return { path };
-  const { data: reservation, error } = await supabase.from("reno_evidence_objects")
-    .select("state,content_type,declared_bytes,token_expires_at,verification_attempts")
-    .eq("owner_id", ownerId).eq("request_id", requestId).eq("path", path).maybeSingle();
+  const { data, error } = await supabase.rpc("reno_claim_evidence_verification", {
+    p_owner_id: ownerId, p_request_id: requestId, p_path: path,
+  }).single();
   if (error) throw error;
-  if (!reservation || !["reserved", "ready"].includes(reservation.state) || Date.parse(reservation.token_expires_at) <= Date.now()) {
-    throw new RepairApiError(404, "Photo upload reservation not found.");
+  const claim = verificationClaim.parse(data);
+  if (claim.status === "ready") return { path };
+  if (claim.status === "rate_limit") {
+    throw new RepairApiError(429, "The photo verification limit has been reached. Wait or attach the photo again.");
   }
-  if (reservation.state === "ready") return { path };
-
-  // Only one verification may download and decode this object at a time. A
-  // transport failure can be retried without unbounded Storage reads.
-  const now = Date.now();
-  const { data: claim, error: claimError } = await supabase.from("reno_evidence_objects")
-    .update({ verification_attempts: reservation.verification_attempts + 1, verify_after: new Date(now + 30_000).toISOString() })
-    .eq("owner_id", ownerId).eq("request_id", requestId).eq("path", path).eq("state", "reserved")
-    .eq("verification_attempts", reservation.verification_attempts).lt("verification_attempts", 3)
-    .lte("verify_after", new Date(now).toISOString()).select("path").maybeSingle();
-  if (claimError) throw claimError;
-  if (!claim) throw new RepairApiError(429, "The photo verification limit has been reached. Wait or attach the photo again.");
+  if (claim.status !== "allowed") throw new RepairApiError(404, "Photo upload reservation not found.");
 
   const bucket = supabase.storage.from(EVIDENCE_BUCKET);
   const info = await bucket.info(path);
   if (info.error) throw new RepairApiError(409, "The upload has not been verified. Try again.");
-  if (typeof info.data.size !== "number" || info.data.size !== reservation.declared_bytes
-    || info.data.contentType !== reservation.content_type || info.data.size > uploadMaxBytes()
+  if (info.data.size !== claim.declared_bytes
+    || info.data.contentType !== claim.content_type || info.data.size > uploadMaxBytes()
     || !["max-age=0", "no-store"].includes(info.data.cacheControl?.trim().toLowerCase() ?? "")) {
     await cancel(supabase, ownerId, requestId, [path]);
     throw new RepairApiError(400, "The uploaded file does not match the declared photo.");
   }
 
-  const signed = await bucket.createSignedUrl(path, 60);
-  if (signed.error) throw signed.error;
-  const response = await fetch(signed.data.signedUrl, { cache: "no-store", redirect: "error", signal: AbortSignal.timeout(10_000) });
-  if (!response.ok) throw new RepairApiError(409, "The upload could not be verified. Try again.");
-  const bytes = await readBoundedBody(response, uploadMaxBytes());
-  if (bytes.byteLength !== reservation.declared_bytes
-    || !await isSupportedPhoto(bytes, reservation.content_type as PhotoContentType)) {
+  const signal = AbortSignal.timeout(10_000);
+  const download = await bucket.download(path, {}, { cache: "no-store", signal }).asStream();
+  if (download.error) throw new RepairApiError(409, "The upload could not be verified. Try again.");
+  const bytes = await readBoundedBody({ body: download.data, headers: new Headers() }, claim.declared_bytes, signal);
+  if (bytes.byteLength !== claim.declared_bytes || !await isSupportedPhoto(bytes, claim.content_type)) {
     await cancel(supabase, ownerId, requestId, [path]);
     throw new RepairApiError(400, "Choose a valid JPEG, PNG, or WebP photo up to 25 megapixels.");
   }
@@ -155,6 +152,7 @@ export async function signEvidenceRead(ownerId: string, requestId: string, path:
   if (error) throw error;
   if (status === "not_found") throw new RepairApiError(404, "Photo or video not found.");
   if (status === "rate_limit") throw new RepairApiError(429, "Too many photo requests. Try again in a minute.");
+  enforceDailyEvidenceLimit(status, "photo access");
   if (status !== "allowed") throw new Error("Unexpected evidence link reservation result.");
   return signPath(supabase, path);
 }

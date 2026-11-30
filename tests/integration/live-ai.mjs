@@ -452,7 +452,7 @@ test("Next and Supabase enforce live operation reuse and fail closed before call
     assert.equal(request.analysis.problem_brief.customer_goal, "Unknown");
     assert.equal(request.analysis.missing_questions.length, 1);
     const [question] = request.analysis.missing_questions;
-    assert.match(question, /\brepair\b.*\breplace\b.*\badvice\b/i);
+    assert.match(question, /\brepair\b.*\breplace\b.*\binspect\b/i);
     const replayed = await api(app, user, "problem-brief", operation);
     assert.equal(replayed.status, 200, JSON.stringify(replayed.body));
     assert.deepEqual(replayed.body.request.analysis.missing_questions, [question]);
@@ -470,4 +470,95 @@ test("Next and Supabase enforce live operation reuse and fail closed before call
     assert.equal(clarified.body.request.analysis.problem_brief.observed_problem, brief.observed_problem);
     assert.equal(calls.length, 10);
   });
+});
+
+test("cloud Demo analysis respects admission while saved status remains available", { timeout: 20_000 }, async (t) => {
+  const app = await startApp(t, "http://127.0.0.1:1/v1", { AI_DEMO_MODE: "true", RENO_AI_STATUS_PER_MINUTE: "120" });
+  const user = await account();
+  const home = await createHome(app, user);
+  const repair = await save(app, user, "request", newRepair(home));
+  const input = { request_id: repair.id, revision: repair.revision };
+  const { count: before, error } = await localDatabase.from("reno_qwen_calls").select("id", { count: "exact", head: true });
+  assert.ifError(error);
+
+  const first = await api(app, user, "problem-brief", input);
+  assert.equal(first.status, 200, JSON.stringify(first.body));
+  assert.equal(first.body.request.analysis_source, "demo");
+
+  // The loop also covers a fixture run spanning a UTC-minute boundary.
+  let limited;
+  for (let attempt = 0; attempt < 48; attempt++) {
+    limited = await api(app, user, "problem-brief", input);
+    if (limited.status !== 200) break;
+  }
+  assert.equal(limited?.status, 429, JSON.stringify(limited?.body));
+  assert.match(limited.body.error, /Too many cloud analysis requests/);
+
+  const saved = await api(app, user, "problem-brief", { ...input, status_only: true });
+  assert.equal(saved.status, 200, JSON.stringify(saved.body));
+  assert.equal(saved.body.request.revision, first.body.request.revision);
+  const { count: after, error: ledgerError } = await localDatabase.from("reno_qwen_calls").select("id", { count: "exact", head: true });
+  assert.ifError(ledgerError);
+  assert.equal(after, before);
+});
+
+test("Vercel Cron expires a repair and its stored photos while keeping the home", { timeout: 25_000 }, async (t) => {
+  const cronSecret = randomBytes(32).toString("hex");
+  const app = await startApp(t, "http://127.0.0.1:1/v1", {
+    AI_DEMO_MODE: "true", CRON_SECRET: cronSecret, RENO_CLEANUP_SECRET: "", RENO_RETENTION_DAYS: "7",
+  });
+  const user = await account();
+  const home = await createHome(app, user);
+  const draft = await save(app, user, "request", { ...newRepair(home), status: "draft" });
+  const photos = await uploadPhotos(app, user, draft);
+  const paths = photos.map(({ storage_path }) => storage_path);
+  const owner = paths[0].split("/")[0];
+  const storage = localDatabase.storage.from("repair-evidence");
+  const homeRow = () => localDatabase.from("reno_properties").select("data,deleted_at").eq("owner_id", owner).eq("id", home).single();
+  const repairRow = () => localDatabase.from("reno_requests").select("data,deleted_at").eq("owner_id", owner).eq("id", draft.id).single();
+
+  t.after(async () => {
+    assert.ifError((await storage.remove(paths)).error);
+    assert.ifError((await localDatabase.from("reno_evidence_objects").delete().eq("owner_id", owner).in("path", paths)).error);
+    assert.ifError((await localDatabase.from("reno_requests").delete().eq("owner_id", owner).eq("id", draft.id)).error);
+    assert.ifError((await localDatabase.from("reno_properties").delete().eq("owner_id", owner).eq("id", home)).error);
+  });
+
+  await save(app, user, "request", { ...draft, evidence: { photos, videos: [] } }, draft.revision);
+  const expiredAt = new Date(Date.now() - 8 * 86_400_000).toISOString();
+  assert.ifError((await localDatabase.from("reno_properties").update({ updated_at: expiredAt }).eq("owner_id", owner).eq("id", home)).error);
+  assert.ifError((await localDatabase.from("reno_requests").update({ updated_at: expiredAt }).eq("owner_id", owner).eq("id", draft.id)).error);
+  assert.ifError((await localDatabase.from("reno_evidence_objects")
+    .update({ cleanup_after: expiredAt, token_expires_at: expiredAt }).eq("owner_id", owner).in("path", paths)).error);
+
+  const cleanupUrl = `${app}/api/internal/cleanup`;
+  assert.equal((await fetch(cleanupUrl)).status, 401);
+  assert.equal((await fetch(cleanupUrl, { headers: { Authorization: "Bearer invalid-fixture" } })).status, 401);
+  for (const path of paths) assert.ifError((await storage.info(path)).error);
+
+  const headers = { Authorization: `Bearer ${cronSecret}` };
+  const cleared = await fetch(cleanupUrl, { headers });
+  assert.equal(cleared.status, 200);
+  assert.equal(cleared.headers.get("cache-control"), "no-store");
+  assert.deepEqual(await cleared.json(), { removed: photos.length, expiredRepairs: 1, removedOperations: 0, moreWork: false });
+
+  const repaired = await repairRow();
+  assert.ifError(repaired.error);
+  assert.ok(repaired.data.deleted_at);
+  assert.deepEqual(repaired.data.data, { id: draft.id });
+  const property = await homeRow();
+  assert.ifError(property.error);
+  assert.equal(property.data.deleted_at, null);
+  assert.equal(property.data.data.name, "Test home");
+  const inventory = await localDatabase.from("reno_evidence_objects").select("path").eq("owner_id", owner).in("path", paths);
+  assert.ifError(inventory.error);
+  assert.deepEqual(inventory.data, []);
+  for (const path of paths) {
+    const { error } = await storage.info(path);
+    assert.equal(Number(error?.statusCode ?? error?.status), 404);
+  }
+
+  const repeated = await fetch(cleanupUrl, { headers });
+  assert.equal(repeated.status, 200);
+  assert.deepEqual(await repeated.json(), { removed: 0, expiredRepairs: 0, removedOperations: 0, moreWork: false });
 });

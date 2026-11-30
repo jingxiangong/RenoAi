@@ -13,7 +13,7 @@ if (cloud && (!supabaseURL || !["127.0.0.1", "localhost"].includes(new URL(supab
 
 export default defineConfig({
   testDir: "tests/browser",
-  testMatch: cloud ? "cloud.spec.mjs" : "demo.spec.mjs",
+  testMatch: cloud ? "cloud.spec.mjs" : ["demo.spec.mjs", "security.spec.mjs"],
   timeout: 60_000,
   use: {
     baseURL,
@@ -32,8 +32,8 @@ export default defineConfig({
     env: {
       AUTH_URL: baseURL,
       AUTH_SECRET: secret,
-      AUTH_GOOGLE_ID: "",
-      AUTH_GOOGLE_SECRET: "",
+      AUTH_GOOGLE_ID: "synthetic-google-client",
+      AUTH_GOOGLE_SECRET: "synthetic-google-secret",
       RENO_LEGACY_OWNER_SECRET: "",
       NEXT_PUBLIC_SUPABASE_URL: cloud ? supabaseURL : "",
       NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY: cloud ? process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY : "",

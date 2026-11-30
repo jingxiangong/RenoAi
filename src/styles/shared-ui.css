@@ -1,7 +1,9 @@
-.requests-empty { padding: 42px 18px; border: 1px dashed #d2d2d2; border-radius: 14px; color: #777; font-size: 14px; font-weight: 300; text-align: center; }
+.empty-state { padding: 42px 18px; border: 1px dashed #d2d2d2; border-radius: 14px; color: #777; font-size: 14px; font-weight: 300; text-align: center; }
 
-.secondary-btn { display: inline-flex; min-height: 46px; align-items: center; justify-content: center; gap: 8px; padding: 11px 16px; border-radius: 14px; font-weight: 700; text-align: center; cursor: pointer; }
-.secondary-btn { border: 1px solid var(--line); color: var(--ink); background: white; }
+.secondary-btn { display: inline-flex; min-height: 46px; align-items: center; justify-content: center; gap: 8px; padding: 11px 16px; border: 1px solid var(--line); border-radius: 14px; color: var(--ink); background: white; font-weight: 700; text-align: center; cursor: pointer; }
+
+.account-avatar { display: grid; width: var(--avatar-size, 41px); height: var(--avatar-size, 41px); flex: 0 0 var(--avatar-size, 41px); overflow: hidden; place-items: center; border-radius: 50%; color: #203a5f; background: #d3dbe7; font-size: 15px; font-weight: 500; }
+.account-avatar img { display: block; width: 100%; height: 100%; object-fit: cover; }
 
 .account-sync-notice {
   position: fixed;

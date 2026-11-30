@@ -4,14 +4,17 @@ import { auth } from "@/auth";
 import { PropertySchema } from "@/schemas/property.schema";
 import { RecordIdSchema, RecordRevisionSchema, RepairRequestSchema } from "@/schemas/repair-request.schema";
 import { AccountAccessError, authenticateAccount } from "@/server/account";
-import { listAccountRecords, mutateAccountRecord } from "@/server/account-data/repository";
+import { listAccountRecords, mutateAccountRecord, reserveAccountDataRequest, reserveAccountSnapshot } from "@/server/account-data/repository";
 import { getAnalysisAvailability } from "@/server/ai/config";
-import { readBoundedJson } from "@/server/http/bounded-body";
+import { readBoundedRequestJson } from "@/server/http/bounded-body";
 import { RepairApiError } from "@/server/http/repair-error";
-import { privateCloudConfigured } from "@/server/supabase";
+import { localStorageModeConfigured } from "@/server/supabase";
+
+const cacheControl = { "Cache-Control": "private, no-store" };
 
 function json(data: unknown, status = 200) {
-  return NextResponse.json(data, { status, headers: { "Cache-Control": "private, no-store" } });
+  const headers = status === 429 ? { ...cacheControl, "Retry-After": "60" } : cacheControl;
+  return NextResponse.json(data, { status, headers });
 }
 
 type SessionAccount = ReturnType<typeof authenticateAccount>;
@@ -33,14 +36,37 @@ function accountRoute(fallback: string, operation: (request: Request, account: S
   };
 }
 
+async function reserveDataRequest(account: SessionAccount) {
+  const { ownerId } = await account.getCloudIdentity();
+  if (!await reserveAccountDataRequest(ownerId)) {
+    throw new RepairApiError(429, "Too many saved-data requests. Try again in a minute.");
+  }
+  return ownerId;
+}
+
 export const HEAD = accountRoute("Unable to check your session.", async () =>
-  new Response(null, { status: 204, headers: { "Cache-Control": "private, no-store" } })
+  new Response(null, { status: 204, headers: cacheControl })
 );
 
-export const GET = accountRoute("Unable to load saved data.", async (_request, account) => {
-  if (!privateCloudConfigured() && getAnalysisAvailability().mode === "demo") return json({ mode: "local" });
+const snapshotCursor = z.string().max(200).nullable();
+
+export const GET = accountRoute("Unable to load saved data.", async (request, account) => {
+  if (localStorageModeConfigured() && getAnalysisAvailability().mode === "demo") return json({ mode: "local" });
+  const params = new URL(request.url).searchParams;
+  const fromFirstPage = !params.has("after_home") && !params.has("after_repair");
+  const pagination = fromFirstPage ? undefined : {
+    property: snapshotCursor.parse(params.get("after_home")),
+    request: snapshotCursor.parse(params.get("after_repair")),
+  };
   const { ownerId } = await account.getCloudIdentity();
-  return json({ mode: "cloud", ...await listAccountRecords(ownerId) });
+  const version = await reserveAccountSnapshot(ownerId);
+  if (!version) throw new RepairApiError(429, "Too many saved-data requests. Try again in a minute.");
+  const etag = `"${version}"`;
+  const headers = { ...cacheControl, ETag: etag };
+  if (fromFirstPage && request.headers.get("If-None-Match") === etag) {
+    return new Response(null, { status: 304, headers });
+  }
+  return NextResponse.json({ mode: "cloud", ...await listAccountRecords(ownerId, pagination) }, { headers });
 });
 
 const MutationSchema = z.object({
@@ -69,20 +95,24 @@ function mutationResponse(result: Awaited<ReturnType<typeof mutateAccountRecord>
       return json({ ...result, error: "A saved repair still uses this home. Delete its repair records first." }, 409);
     case "evidence":
       return json({ ...result, error: "These photos are unavailable for this repair." }, 409);
+    case "active_limit":
+      return json({ ...result, error: "You reached the saved home or repair limit. Delete an existing record before trying again." }, 409);
+    case "record_limit":
+      return json({ ...result, error: "You reached the Beta limit for new records. You can still edit and delete saved records." }, 409);
     default:
       return json({ ...result, error: "Invalid record or version." }, 400);
   }
 }
 
 export const POST = accountRoute("Unable to save data.", async (request, account) => {
-  const input = SaveMutationSchema.parse(await readBoundedJson(request, 128 * 1024));
+  const input = SaveMutationSchema.parse(await readBoundedRequestJson(request, 128 * 1024));
   if (input.data.id !== input.id) return json({ error: "Mismatched record ID." }, 400);
-  const { ownerId } = await account.getCloudIdentity();
+  const ownerId = await reserveDataRequest(account);
   return mutationResponse(await mutateAccountRecord(ownerId, input));
 });
 
 export const DELETE = accountRoute("Unable to delete data.", async (request, account) => {
-  const input = MutationSchema.parse(await readBoundedJson(request, 4 * 1024));
-  const { ownerId } = await account.getCloudIdentity();
+  const input = MutationSchema.parse(await readBoundedRequestJson(request, 4 * 1024));
+  const ownerId = await reserveDataRequest(account);
   return mutationResponse(await mutateAccountRecord(ownerId, input));
 });

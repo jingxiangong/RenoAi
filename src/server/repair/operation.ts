@@ -1,5 +1,7 @@
 import type { OperationOutcome, QwenUsage } from "../ai/qwen-quota";
 
+export type RepairOperationRequest = { signal: AbortSignal; preparationSignal: AbortSignal };
+
 type OperationResult = { data: object } | { error: unknown };
 
 export async function executeClaimedOperation(

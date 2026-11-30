@@ -1,18 +1,16 @@
 import assert from "node:assert/strict";
-import { registerHooks } from "node:module";
+import "../support/register-app-modules.mjs";
 import { test } from "node:test";
 
-registerHooks({
-  resolve(specifier, context, nextResolve) {
-    if (specifier === "@/schemas/problem-brief.schema") {
-      return nextResolve(new URL("../../src/schemas/problem-brief.schema.ts", import.meta.url).href, context);
-    }
-    return nextResolve(specifier, context);
-  },
-});
-const { demoAnalysis, demoRepair, hazardAssessment, problemSafetyText } = await import("../../src/server/repair/demo.ts");
+const { demoAnalysis, demoRepair } = await import("../../src/server/repair/demo.ts");
+const {
+  affectedItemQuestion, repairGoalQuestion, repairLocationQuestion, resolveClarification, symptomsQuestion,
+} = await import("../../src/server/repair/clarification.ts");
+const { hazardAssessment, problemSafetyText } = await import("../../src/server/repair/safety.ts");
 
 const property = { id: "home", home_type: "HDB" };
+const initialRound = { source: "demo", isLastRound: false, urgent: false };
+const lastRound = { ...initialRound, isLastRound: true };
 function brief(observed_problem, affected_item = "Door") {
   return { affected_item, observed_problem, customer_goal: "Restore normal use", dynamic_details: {} };
 }
@@ -71,13 +69,71 @@ test("an ordinary rubbing door retains a low-urgency alignment assessment", () =
   assert.doesNotMatch(result.recommended_work, /trim/);
 });
 
+test("a known door issue asks what work the owner wants, then preserves the answer", () => {
+  const input = { request_id: "request", property, description: "The bedroom door rubs against the floor." };
+  const initial = resolveClarification(demoAnalysis(input), initialRound);
+  assert.equal(initial.problem_brief.customer_goal, "Unknown");
+  assert.deepEqual(initial.missing_questions, [repairGoalQuestion]);
+  assert.equal(initial.is_complete, false);
+  assert.equal(demoRepair(initial.problem_brief).urgency, "Medium");
+
+  const clarified = resolveClarification(demoAnalysis({
+    ...input,
+    existing_problem_brief: initial.problem_brief,
+    clarification_history: [{ question: repairGoalQuestion, answer: "Inspect it first." }],
+  }), lastRound);
+  assert.match(clarified.problem_brief.customer_goal, /inspect/i);
+  assert.deepEqual(clarified.missing_questions, []);
+  assert.doesNotMatch(demoRepair(clarified.problem_brief).recommended_work, /adjust|replace/);
+
+  const unknownGoal = resolveClarification(demoAnalysis({
+    ...input,
+    existing_problem_brief: initial.problem_brief,
+    clarification_history: [{ question: repairGoalQuestion, answer: "Not sure" }],
+  }), lastRound);
+  assert.equal(unknownGoal.problem_brief.customer_goal, "Unknown");
+  assert.deepEqual(unknownGoal.missing_questions, []);
+});
+
+test("a possible gas leak gets gas-specific urgent guidance before routine electrical work", () => {
+  for (const description of ["I smell gas and the socket sparks", "厨房里闻到燃气味"]) {
+    const result = hazardAssessment(description);
+    assert.equal(result.likely_issue, "Possible gas leak");
+    assert.equal(result.urgency, "High");
+    assert.match(result.recommended_work, /safe location/);
+    assert.match(result.recommended_work, /Avoid flames and electrical switches/);
+  }
+});
+
+test("Demo uses explicit follow-up answers even when their wording is outside preset matches", () => {
+  const input = { request_id: "request", property, description: "It broke" };
+  const initial = demoAnalysis(input);
+  assert.ok(!initial.is_complete);
+  const clarified = resolveClarification(demoAnalysis({
+    ...input,
+    existing_problem_brief: initial.problem_brief,
+    clarification_history: [
+      { question: affectedItemQuestion, answer: "Dining chair" },
+      { question: repairLocationQuestion, answer: "Hallway" },
+      { question: symptomsQuestion, answer: "One leg snapped." },
+    ],
+  }), lastRound);
+  assert.equal(clarified.problem_brief.affected_item, "Dining chair");
+  assert.equal(clarified.problem_brief.location, "Hallway");
+  assert.equal(clarified.problem_brief.observed_problem, "One leg snapped.");
+  assert.deepEqual(clarified.missing_questions, []);
+});
+
 test("long clarification remains schema-valid and preserves a hazard seen at the end", async () => {
   const { ProblemAnalysisSchema } = await import("../../src/schemas/problem-brief.schema.ts");
   const analysis = demoAnalysis({
     request_id: "request",
     property,
     description: "The bedroom door does not close.",
-    clarification: `${"Detail. ".repeat(90)} The nearby socket is sparking and smoking.`,
+    clarification_history: [
+      { question: "What happens?", answer: "Detail. ".repeat(60) },
+      { question: "What else do you notice?", answer: `${"Another detail. ".repeat(24)} The nearby socket is sparking and smoking.` },
+    ],
   });
   assert.equal(ProblemAnalysisSchema.safeParse(analysis).success, true);
   assert.equal(demoRepair(analysis.problem_brief).urgency, "High");

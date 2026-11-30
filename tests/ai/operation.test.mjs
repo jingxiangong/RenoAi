@@ -1,21 +1,11 @@
 import assert from "node:assert/strict";
-import { registerHooks } from "node:module";
-import { after, test } from "node:test";
+import "../support/register-app-modules.mjs";
+import { test } from "node:test";
 import { persistedAnalysisStage } from "../../src/lib/analysis-stage.ts";
 import { executeClaimedOperation } from "../../src/server/repair/operation.ts";
 
-const hook = registerHooks({
-  resolve(specifier, context, nextResolve) {
-    if (specifier === "server-only") return nextResolve("data:text/javascript,export{}", context);
-    if (specifier === "./repair-error" || specifier === "@/server/http/repair-error") {
-      return nextResolve(new URL("../../src/server/http/repair-error.ts", import.meta.url).href, context);
-    }
-    return nextResolve(specifier, context);
-  },
-});
 const { readBoundedJson } = await import("../../src/server/http/bounded-body.ts");
 const { createLocalConfirmation, checkLocalConfirmation } = await import("../../src/server/repair/local-confirmation.ts");
-after(() => hook.deregister());
 
 test("denied quota, existing pending operations, and completed replays make zero provider calls", async () => {
   const run = () => { assert.fail("Provider was invoked without a fresh operation claim"); };

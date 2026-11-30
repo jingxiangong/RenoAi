@@ -1,27 +1,14 @@
 import assert from "node:assert/strict";
-import { registerHooks } from "node:module";
-import { after, test } from "node:test";
+import "../support/register-app-modules.mjs";
+import { test } from "node:test";
 import { z } from "zod";
 
-const hook = registerHooks({
-  resolve(specifier, context, nextResolve) {
-    if (specifier === "server-only") return nextResolve("data:text/javascript,export{}", context);
-    if (specifier.startsWith("@/")) {
-      return nextResolve(new URL(`../../src/${specifier.slice(2)}.ts`, import.meta.url).href, context);
-    }
-    if (["./repair-error", "./qwen-quota", "./config"].includes(specifier)) {
-      return nextResolve(`${new URL(specifier, context.parentURL).href}.ts`, context);
-    }
-    return nextResolve(specifier, context);
-  },
-});
 const { requestQwen } = await import("../../src/server/ai/qwen.ts");
 const { getAnalysisAvailability, qwenLimits } = await import("../../src/server/ai/config.ts");
-after(() => hook.deregister());
 
 function providerEnvironment(t) {
   const settings = {
-    AI_DEMO_MODE: "false", AI_PAUSED: "false", QWEN_API_KEY: "local-test", QWEN_MODEL: "",
+    AI_DEMO_MODE: "false", AI_PAUSED: "false", QWEN_API_KEY: "local-test", QWEN_MODEL: "", QWEN_BASE_URL: "",
     NEXT_PUBLIC_SUPABASE_URL: "http://127.0.0.1:1", SUPABASE_SERVICE_ROLE_KEY: "local-test",
   };
   const previous = Object.fromEntries(Object.keys(settings).map((key) => [key, process.env[key]]));
@@ -75,6 +62,37 @@ function modelInput() {
     schema: z.object({ answer: z.string() }),
   };
 }
+
+test("model credentials require HTTPS outside loopback", async (t) => {
+  providerEnvironment(t);
+  const fetch = t.mock.method(globalThis, "fetch", () => assert.fail("Unexpected model fetch"));
+  const callbacks = {
+    beforeDispatch: async () => assert.fail("Unexpected dispatch"),
+    onUsage: () => assert.fail("Unexpected usage"),
+    onReceipt: () => assert.fail("Unexpected receipt"),
+  };
+  for (const url of ["http://provider.example.test/v1", "https://user@provider.example.test/v1", "https://provider.example.test/v1?query=1"]) {
+    process.env.QWEN_BASE_URL = url;
+    await assert.rejects(requestQwen({ ...modelInput(), callbacks }), { status: 503 });
+  }
+  assert.equal(fetch.mock.callCount(), 0);
+});
+
+test("invalid model inputs do not download attached photos or authorize dispatch", async (t) => {
+  providerEnvironment(t);
+  const fetch = t.mock.method(globalThis, "fetch", () => assert.fail("Unexpected model fetch"));
+  await assert.rejects(requestQwen({
+    ...modelInput(),
+    input: { description: "x".repeat(12_001) },
+    prepareImages: async () => assert.fail("A rejected model request downloaded photos"),
+    callbacks: {
+      beforeDispatch: async () => assert.fail("Unexpected dispatch"),
+      onUsage: () => assert.fail("Unexpected usage"),
+      onReceipt: () => assert.fail("Unexpected receipt"),
+    },
+  }), { status: 400 });
+  assert.equal(fetch.mock.callCount(), 0);
+});
 
 test("Qwen is never fetched when the final dispatch checkpoint denies the call", async (t) => {
   providerEnvironment(t);

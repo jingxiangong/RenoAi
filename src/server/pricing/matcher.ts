@@ -31,6 +31,7 @@ export type EstimateOptions = {
   mode: "demo" | "live";
   recommendedWork: string;
   description?: string;
+  clarificationAnswers?: readonly string[];
   assessmentUrgency?: RepairResult["urgency"];
 };
 
@@ -48,6 +49,8 @@ const pluralUnits = /\b(?:doors|taps|faucets|downlights|light fixtures|ceiling l
 const unrelatedWork = /\b(?:also need|as well as|additional job|separate job|downlight and (?:the )?ceiling light|ceiling light and (?:the )?downlight|install (?:an? )?(?:additional|new) (?:door frame|frame|light point|circuit)|rebuild (?:the )?(?:door )?frame|drill (?:new )?holes? in (?:the )?frame)\b/;
 const unclearQuantity = /\b(?:unknown quantity|quantity unknown|not sure how many|several places|various rooms|different rooms)\b/;
 const resolvedIssue = /\b(?:works? (?:fine|normally) now|(?:now|currently) work(?:s|ing)? (?:fine|normally)|already (?:fixed|resolved)|(?:problem|issue) (?:has been|is) resolved)\b/;
+const inspectionFirst = /\b(?:(?:inspect(?:ion)?|assess(?:ment)?|diagnos(?:e|is)|check) (?:only|first)|(?:only|just) (?:inspect(?:ion)?|assess(?:ment)?|diagnos(?:e|is)|check)|(?:decide|determine|confirm|see|assess|check) (?:if|whether)|before any (?:adjustment|repair|replacement|work))\b|先检查|只检查/;
+const uncertainGoal = /\b(?:unknown|unclear|unsure|undecided|not sure|to be determined)\b|不确定|还没决定/;
 const unsafeScope = /\b(?:sparks?|sparking|smoke|smoking|burning smell|burnt|electric shock|live wires?|exposed wires?|gas leak|flooding|burst pipe|load bearing|structural|bulging wall|sagging ceiling|widening cracks?|spalling|exposed rebar)\b|冒火花|冒烟|起火|触电|煤气泄漏|结构裂缝/;
 const inaccessibleScope = /\b(?:concealed|hidden|(?:in|inside|within|behind) (?:a |the )?walls?|behind (?:the )?tiles|under (?:the )?floor|in slab|underground)\b/;
 const taskGroups = [
@@ -89,8 +92,8 @@ function includesAny(text: string, phrases: string[]) {
   return phrases.some((phrase) => contains(text, normalize(phrase)));
 }
 
-function hasContext(context: string, requirements: string[][] = []) {
-  return requirements.every((alternatives) => includesAny(context, alternatives));
+function hasContext(context: string[], requirements: string[][] = []) {
+  return requirements.every((alternatives) => context.some((field) => includesAny(field, alternatives)));
 }
 
 function goalsIn(text: string) {
@@ -122,19 +125,33 @@ function priceDetails(row?: CatalogRow) {
   };
 }
 
+function recommendationMatches(row: CatalogRow, recommendation: string) {
+  return includesAny(recommendation, row.recommendation_terms)
+    && goalsIn(recommendation).every((goal) => goal === row.work_goal)
+    && !includesAny(recommendation, row.exclusions)
+    && !unresolvedNegation.test(recommendation.replace(failurePhrases, ""))
+    && !unsafeScope.test(recommendation)
+    && !inaccessibleScope.test(recommendation)
+    && !unrelatedWork.test(recommendation)
+    && !multipleUnits.test(recommendation)
+    && !pluralUnits.test(recommendation)
+    && taskGroups.filter((pattern) => pattern.test(recommendation)).length <= 1;
+}
+
 export function matchPrice(brief: ProblemBrief, catalog: PriceCatalog, options: EstimateOptions): PriceResult {
   const { version, rows } = catalog;
   const item = normalize(brief.affected_item);
   const symptom = normalize(brief.observed_problem);
   const condition = normalize(brief.condition);
   const goal = normalize(brief.customer_goal);
-  const original = normalize(options.description);
+  const reported = [options.description, ...(options.clarificationAnswers ?? [])].map(normalize);
   const briefDetails = Object.entries(brief.dynamic_details);
   const details = briefDetails
     .filter(([key, value]) => typeof value === "string" && key !== "selected_issue_type" && key !== "issue_type_source")
     .map(([, value]) => normalize(String(value)));
-  const context = [item, symptom, condition, goal, normalize(brief.location), original, ...details].filter(Boolean).join(" ");
-  const evidence = [symptom, condition, original, ...details];
+  const confirmedScope = [item, symptom, condition, normalize(brief.location)];
+  const allFields = [...confirmedScope, goal, ...reported, ...details];
+  const context = allFields.filter(Boolean).join(" ");
   if (options.assessmentUrgency === "High" || unsafeScope.test(context)) {
     return unavailable(version, "Potential safety hazard or structural issue requires on-site assessment.");
   }
@@ -147,65 +164,59 @@ export function matchPrice(brief: ProblemBrief, catalog: PriceCatalog, options: 
   if (taskGroups.filter((pattern) => pattern.test(context)).length > 1 || unrelatedWork.test(context)) {
     return unavailable(version, "The request may include multiple jobs.");
   }
-  if ([symptom, condition, goal, original, ...details].some((text) => resolvedIssue.test(text)
+  if (allFields.some((text) => resolvedIssue.test(text)
     || unresolvedNegation.test(text.replace(failurePhrases, "")))) {
     return unavailable(version, "Negative or unclear wording prevents a reliable match.");
   }
+  if (inspectionFirst.test(goal) || (options.mode === "live" && uncertainGoal.test(goal))) {
+    return unavailable(version, "Confirm the intended repair work before estimating a price.");
+  }
 
-  const goals = new Set([...goalsIn(goal), ...goalsIn(original), ...goalsIn(symptom)]);
+  const confirmedGoals = goalsIn(goal);
+  const goalEvidence = options.mode === "live" ? [symptom] : [symptom, ...reported];
+  const goals = new Set([...confirmedGoals, ...goalEvidence.flatMap(goalsIn)]);
   // Adjusting a door can satisfy a general request to repair it.
   if (goals.has("adjust") && !goals.has("replace") && !goals.has("service")) goals.delete("repair");
   if (goals.size > 1) return unavailable(version, "Conflicting work goals need to be resolved first.");
   const explicitGoal = [...goals][0];
 
+  const evidence = options.mode === "live" ? [symptom, condition] : [symptom, condition, ...reported, ...details];
+  const scope = options.mode === "live" ? confirmedScope : allFields;
   const candidates = rows.filter((row) => includesAny(item, row.items)
     && (explicitGoal === undefined || explicitGoal === row.work_goal || (explicitGoal === "repair" && row.work_goal === "adjust"))
     && (row.work_goal !== "replace" || explicitGoal === "replace")
     && evidence.some((text) => includesAny(text, row.symptoms))
-    && !includesAny(context, row.exclusions)
-    && hasContext(context, row.required_context));
+    && !allFields.some((field) => includesAny(field, row.exclusions))
+    && hasContext(scope, row.required_context));
   const [row] = candidates;
   if (candidates.length > 1) return unavailable(version, "More than one catalog job fits the request.");
   if (!row) return unavailable(version, "The catalog has no sufficiently specific match for the item, symptoms, work goal, and quantity.");
 
-  const recommendation = normalize(options.recommendedWork);
-  const recommendationGoals = goalsIn(recommendation);
-  if (!includesAny(recommendation, row.recommendation_terms)
-    || recommendationGoals.some((goal) => goal !== row.work_goal)
-    || includesAny(recommendation, row.exclusions)
-    || unresolvedNegation.test(recommendation.replace(failurePhrases, ""))
-    || unsafeScope.test(recommendation)
-    || inaccessibleScope.test(recommendation)
-    || unrelatedWork.test(recommendation)
-    || multipleUnits.test(recommendation)
-    || pluralUnits.test(recommendation)
-    || taskGroups.filter((pattern) => pattern.test(recommendation)).length > 1) {
+  if (!recommendationMatches(row, normalize(options.recommendedWork))) {
     return unavailable(version, "The recommended work is broader than or differs from the catalog job.", row);
   }
 
-  let range = row.demo_range;
-  let sourceUrls: string[] | undefined;
-  let sourceCheckedOn: string | undefined;
-  let scope = row.scope;
-  if (options.mode === "live") {
-    if (!row.live) return unavailable(version, "This scope has no verified published price in the Beta catalog.", row);
-    if (!row.live.property_types.includes(brief.property) || explicitGoal !== row.work_goal || !hasContext(context, row.live.required_context)) {
-      return unavailable(version, "The confirmed scope is outside the conditions of the published price.", row);
-    }
-    range = row.live.range;
-    scope = row.live.scope;
-    sourceUrls = row.live.source_urls;
-    sourceCheckedOn = row.live.checked_on;
+  const live = options.mode === "live" ? row.live : undefined;
+  if (options.mode === "live" && !live) {
+    return unavailable(version, "This scope has no verified published price in the Beta catalog.", row);
   }
+  if (live && (!live.property_types.includes(brief.property)
+    || explicitGoal !== row.work_goal
+    || !confirmedGoals.some((goal) => goal === row.work_goal)
+    || !hasContext(confirmedScope, live.required_context))) {
+    return unavailable(version, "The confirmed scope is outside the conditions of the published price.", row);
+  }
+  const [min, max] = live?.range ?? row.demo_range;
   return {
     ...priceDetails(row),
-    scope,
-    estimated_min_price: range[0],
-    estimated_max_price: range[1],
+    scope: live?.scope ?? row.scope,
+    estimated_min_price: min,
+    estimated_max_price: max,
     currency: "SGD",
     available: true,
     catalog_version: version,
-    source_status: options.mode === "demo" ? "demo_only" : "verified",
-    ...(sourceUrls ? { source_urls: sourceUrls, source_checked_on: sourceCheckedOn } : {}),
+    ...(live
+      ? { source_status: "verified", source_urls: live.source_urls, source_checked_on: live.checked_on }
+      : { source_status: "demo_only" }),
   };
 }

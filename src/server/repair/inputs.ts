@@ -69,5 +69,4 @@ export type ProblemAnalysisInput = {
   category_hint?: string;
   existing_problem_brief?: z.infer<typeof ProblemBriefSchema>;
   clarification_history?: z.infer<typeof ClarificationAnswersSchema>;
-  clarification?: string;
 };

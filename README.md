@@ -2,7 +2,7 @@
 
 **AI-assisted repair triage for Singapore homes.** Describe a repair, review the extracted brief, and generate a report for yourself or a contractor. A separate pricing engine supplies an indicative SGD estimate where the catalog and confirmed scope support one.
 
-[Sample walkthrough](docs/walkthrough.md) · [Architecture](docs/architecture.md) · [Pricing evaluation](docs/evaluation.md) · [Beta deployment and acceptance](docs/BETA_RELEASE_CHECKLIST.md) · [Integrated audit](docs/INTEGRATED_BETA_AUDIT.md) · [Beta cost model](docs/BETA_COST_MODEL.md)
+[Sample walkthrough](docs/walkthrough.md) · [Architecture](docs/architecture.md) · [Pricing evaluation](docs/evaluation.md) · [Public release audit](docs/PUBLIC_RELEASE_AUDIT.md) · [Beta deployment and acceptance](docs/BETA_RELEASE_CHECKLIST.md) · [Beta cost model](docs/BETA_COST_MODEL.md)
 
 ## Repair workflow
 
@@ -29,9 +29,11 @@ Set `NEXT_PUBLIC_SUPABASE_URL` and the **server-only** `SUPABASE_SERVICE_ROLE_KE
 
 For live analysis, set `AI_DEMO_MODE=false` and add `QWEN_API_KEY`. The default endpoint is the Singapore OpenAI-compatible Model Studio endpoint and the default model is `qwen3.7-flash`. Confirm availability of `QWEN_MODEL` and optional `QWEN_REPAIR_MODEL` for your account and region. Review existing overrides for retired models. The template documents the Beta limits and separate AI and upload pause switches. [Model Studio endpoints](https://www.alibabacloud.com/help/en/model-studio/base-url) · [Model retirement](https://www.alibabacloud.com/help/en/model-studio/model-depreciation)
 
-Live extraction sends the repair description and eligible attached photos to Qwen. Later calls send the relevant text from the repair and brief. Cloud repairs and photos are eligible for cleanup after seven days by default. Use the repair's delete action to remove a report and request removal of its cloud evidence. [Data lifecycle and provider handling](docs/architecture.md#data-lifecycle)
+Live extraction sends the repair description and eligible attached photos to Qwen. Later calls send the relevant text from the repair and brief. Cloud repairs and photos are eligible for cleanup after seven days without an update by default. Saved homes remain available. Use the repair's delete action to remove a report and request removal of its cloud evidence. The public `/privacy` page describes this processing before sign-in. Set `RENO_PRIVACY_CONTACT_EMAIL` to display a monitored inbox. [Data lifecycle and provider handling](docs/architecture.md#data-lifecycle)
 
-The default limits are 12 model call reservations per account per UTC day, 120 site-wide per UTC day, one concurrent operation and three new operations per account per minute. The app and database cap the entire Beta at 500 reservations. Set `QWEN_BETA_CALL_LIMIT` lower for a smaller trial. A full repair may use up to three calls. Status checks and replays have a separate 30-per-minute account limit, and the browser ends each analysis wait after 45 seconds. New uploads are limited to two photos per repair, 5 MiB per photo, 50 MiB per account and 1 GiB across the Beta. Each account can request up to 60 new browser read links per minute. The storage provider's plan can impose lower limits. [Provider configuration and costs](docs/BETA_RELEASE_CHECKLIST.md#configure-cost-controls)
+The default limits are 12 model call reservations per account per UTC day, 120 site-wide per UTC day, one concurrent operation and three new operations per account per minute. The app and database cap the entire Beta at 500 reservations. Set `QWEN_BETA_CALL_LIMIT` lower for a smaller trial. A typical repair uses up to three provider calls. Status checks and replays have a separate 30-per-minute account limit, and the browser ends each analysis wait after 45 seconds.
+
+New uploads are limited to two photos per repair, 5 MiB per photo, 50 MiB per account and 900 MB across the Beta by default. The database also limits new upload authorizations and read links per UTC day. An issued link can download directly from Supabase during its usable lifetime, and the provider measures actual transfer. [Provider configuration and costs](docs/BETA_RELEASE_CHECKLIST.md#configure-cost-controls)
 
 ## Pricing evidence
 

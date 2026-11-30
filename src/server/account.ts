@@ -7,7 +7,7 @@ import { cacheScopeForAccount, cacheScopeForEmail } from "./cache-scope";
 import { createRenoPrivateSupabase, privateCloudConfigured } from "./supabase";
 
 export class AccountAccessError extends Error {
-  constructor(readonly status: 401 | 403 | 409 | 503, message: string) {
+  constructor(readonly status: 401 | 403 | 409 | 429 | 503, message: string) {
     super(message);
   }
 }
@@ -21,24 +21,34 @@ export function accountForSession(session: Session | null) {
   const scope = cacheScopeForAccount(accountId);
   let identity: Promise<{ ownerId: string; quotaId: string }> | undefined;
 
-  async function resolveCloudIdentity() {
+  async function resolveCloudIdentity(analysisSignal?: AbortSignal) {
     if (!privateCloudConfigured()) throw new AccountAccessError(503, "Private cloud data is disabled.");
     // Keep existing storage paths and their physical owner key across Auth.js secret rotations.
     const secret = process.env.RENO_LEGACY_OWNER_SECRET?.trim() || process.env.AUTH_SECRET?.trim();
     const legacyOwnerId = legacyEmail && secret ? createHmac("sha256", secret).update(legacyEmail).digest("hex") : null;
-    const { data, error } = await createRenoPrivateSupabase().rpc("reno_resolve_account", {
+    const mapping = createRenoPrivateSupabase().rpc(analysisSignal ? "reno_resolve_account_for_analysis" : "reno_resolve_account", {
       p_account_id: accountId,
       p_legacy_owner_id: legacyOwnerId,
       p_legacy_quota_id: legacyScope,
-    }).single<{ owner_id: string; quota_id: string }>();
+    });
+    if (analysisSignal) mapping.abortSignal(analysisSignal);
+    const { data, error } = await mapping.single<{ owner_id: string | null; quota_id: string | null }>();
     if (error || !data) {
       if (error) console.error("RenoAI account mapping failed", error.code);
       throw new AccountAccessError(503, "Private cloud data is temporarily unavailable.");
     }
+    if (analysisSignal && data.owner_id === null && data.quota_id === null) {
+      throw new AccountAccessError(429, "Too many cloud analysis requests. Try again later.");
+    }
+    if (!data.owner_id || !data.quota_id) throw new AccountAccessError(503, "Private cloud data is temporarily unavailable.");
     return { ownerId: data.owner_id, quotaId: data.quota_id };
   }
 
-  return { accountId, scope, legacyScope, getCloudIdentity: () => identity ??= resolveCloudIdentity() };
+  return {
+    accountId, scope, legacyScope,
+    getCloudIdentity: () => identity ??= resolveCloudIdentity(),
+    getCloudAnalysisIdentity: (signal: AbortSignal) => resolveCloudIdentity(signal),
+  };
 }
 
 export function authenticateAccount(request: { auth: Session | null; headers: Headers }) {

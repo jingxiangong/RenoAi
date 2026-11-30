@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { auth } from "@/auth";
 import { AccountAccessError, authenticateAccount } from "@/server/account";
-import { readBoundedJson } from "@/server/http/bounded-body";
+import { readBoundedRequestJson } from "@/server/http/bounded-body";
 import { RepairApiError } from "@/server/http/repair-error";
 import { cancelEvidenceUploads, completeEvidenceUpload, prepareEvidenceUpload, signEvidenceRead } from "@/server/storage/evidence";
 import { STORAGE_FILE_LIMIT_BYTES, UPLOAD_CONTENT_TYPES, uploadsAvailable } from "@/server/storage/settings";
@@ -19,7 +19,10 @@ function evidenceRoute<T>(schema: z.ZodType<T>, operation: (ownerId: string, inp
   return async (request: Request) => {
     try {
       const account = authenticateAccount({ auth: await auth(), headers: request.headers });
-      const result = schema.safeParse(await readBoundedJson(request, 4_096));
+      if (request.method === "POST" && !uploadsAvailable()) {
+        throw new RepairApiError(503, "Photo uploads are currently unavailable.");
+      }
+      const result = schema.safeParse(await readBoundedRequestJson(request, 4_096));
       if (!result.success) throw new RepairApiError(400, "Invalid photo upload request.");
       const { ownerId } = await account.getCloudIdentity();
       return Response.json(await operation(ownerId, result.data), { headers });
@@ -34,10 +37,7 @@ function evidenceRoute<T>(schema: z.ZodType<T>, operation: (ownerId: string, inp
   };
 }
 
-export const POST = evidenceRoute(prepareBody, (ownerId, input) => {
-  if (!uploadsAvailable()) throw new RepairApiError(503, "Photo uploads are currently unavailable.");
-  return prepareEvidenceUpload(ownerId, input);
-});
+export const POST = evidenceRoute(prepareBody, prepareEvidenceUpload);
 
 export const PUT = evidenceRoute(pathBody, (ownerId, { requestId, path }) => completeEvidenceUpload(ownerId, requestId, path));
 

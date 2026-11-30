@@ -6,6 +6,14 @@ import { matchPrice } from "../../src/server/pricing/matcher.ts";
 
 const catalog = JSON.parse(readFileSync(new URL("../../data/pricing/beta-price-catalog.json", import.meta.url)));
 const cases = JSON.parse(readFileSync(new URL("./evaluation-cases.json", import.meta.url)));
+const alignedDoor = {
+  property: "HDB",
+  affected_item: "bedroom door",
+  observed_problem: "One existing hinged bedroom door rubs against the floor",
+  customer_goal: "Adjust the door alignment",
+  dynamic_details: {},
+};
+const liveAlignment = { mode: "live", recommendedWork: "Adjust the door alignment." };
 
 for (const { id, item, symptom, property, condition, goal, work, mode, description, expected } of cases) {
   test(`price scope: ${id}`, () => {
@@ -40,20 +48,46 @@ test("demo prices preserve trade, scope, unit, catalog version and illustrative 
 });
 
 test("live prices include scope and the provenance of their narrower rate", () => {
-  const result = matchPrice({
-    property: "HDB",
-    affected_item: "bedroom door",
-    observed_problem: "One existing hinged bedroom door rubs against the floor",
-    customer_goal: "Adjust the door alignment",
-    dynamic_details: {},
-  }, catalog, { mode: "live", recommendedWork: "Adjust the door alignment." });
+  const result = matchPrice(alignedDoor, catalog, liveAlignment);
   assert.deepEqual([result.estimated_min_price, result.estimated_max_price], [60, 120]);
   assert.equal(result.source_status, "verified");
-  assert.equal(result.source_checked_on, "2026-11-29");
+  assert.equal(result.source_checked_on, "2026-11-30");
   assert.match(result.scope, /HDB bedroom door/);
   assert.equal(result.source_urls.length, 2);
   assert.equal(PriceResultSchema.safeParse({ ...result, source_checked_on: undefined }).success, false);
   assert.equal(PriceResultSchema.safeParse({ ...result, source_urls: ["javascript:alert(1)"] }).success, false);
+});
+
+test("live pricing follows the confirmed goal after the homeowner decides the work", () => {
+  const options = { ...liveAlignment, description: "Should I adjust the alignment or replace this door?" };
+  for (const customer_goal of [
+    "Unknown",
+    "Inspection only",
+    "Inspect first and then decide whether to adjust the door",
+    "Get an inspection before any adjustment",
+  ]) {
+    assert.equal(matchPrice({ ...alignedDoor, customer_goal }, catalog, options).available, false);
+  }
+  assert.equal(matchPrice(alignedDoor, catalog, options).available, true);
+});
+
+test("live pricing only uses confirmed editable fields to establish a published scope", () => {
+  const price = matchPrice({
+    ...alignedDoor,
+    affected_item: "door",
+    observed_problem: "It rubs against the floor",
+    dynamic_details: { door_type: "Hinged bedroom door" },
+  }, catalog, { ...liveAlignment, description: "The existing hinged bedroom door rubs against the floor." });
+  assert.equal(price.available, false);
+  assert.match(price.unavailable_reason, /confirmed scope/);
+});
+
+test("existing hardware and frame damage exclude a simple alignment price", () => {
+  for (const condition of ["The hinge is broken", "The frame is damaged", "The door is split"]) {
+    assert.equal(matchPrice({ ...alignedDoor, condition }, catalog, liveAlignment).available, false);
+    const options = { ...liveAlignment, clarificationAnswers: [condition] };
+    assert.equal(matchPrice(alignedDoor, catalog, options).available, false);
+  }
 });
 
 test("historical estimates without provenance remain valid records", () => {
@@ -101,13 +135,7 @@ test("3 aircon units cannot be quoted as a one-unit service", () => {
 });
 
 test("a high-urgency assessment cannot quote an otherwise eligible alignment", () => {
-  const price = matchPrice({
-    property: "HDB",
-    affected_item: "bedroom door",
-    observed_problem: "One existing hinged bedroom door rubs against the floor",
-    customer_goal: "Adjust the door alignment",
-    dynamic_details: {},
-  }, catalog, { mode: "live", recommendedWork: "Adjust the door alignment.", assessmentUrgency: "High" });
+  const price = matchPrice(alignedDoor, catalog, { ...liveAlignment, assessmentUrgency: "High" });
   assert.equal(price.available, false);
   assert.match(price.unavailable_reason, /safety hazard/);
 });

@@ -9,6 +9,7 @@ Use [the environment template](../.env.example) for the full list and defaults. 
 | Settings | Purpose |
 | --- | --- |
 | `AUTH_SECRET`, `AUTH_GOOGLE_ID`, `AUTH_GOOGLE_SECRET` | Auth.js session and Google sign-in |
+| `RENO_PRIVACY_CONTACT_EMAIL` | Optional locally. Displays the support address on the public `/privacy` page. |
 | `RENO_LEGACY_OWNER_SECRET` | Original deployment `AUTH_SECRET` needed for first-time automatic association of verified Gmail or Googlemail accounts |
 | `NEXT_PUBLIC_SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY` | Server-owned cloud data and quota access |
 | `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY` | Browser client for scoped direct uploads |
@@ -18,11 +19,16 @@ Use [the environment template](../.env.example) for the full list and defaults. 
 | `QWEN_ACCOUNT_CONCURRENT_LIMIT`, `QWEN_ACCOUNT_PER_MINUTE_LIMIT`, `QWEN_BETA_CALL_LIMIT` | Defaults of one, three and 500. The app and database enforce a maximum of 500 across the Beta. `QWEN_BETA_CALL_LIMIT` can lower that limit. The cumulative ledger survives repair expiry. |
 | `RENO_AI_STATUS_PER_MINUTE` | Separate rolling limit of 30 status requests or replays per account by default |
 | `RENO_UPLOADS_PAUSED`, `RENO_UPLOAD_MAX_BYTES` | Stop new upload authorizations and cap finalized photos at 5 MiB by default |
-| `RENO_ACCOUNT_STORAGE_BYTES`, `RENO_SITE_STORAGE_BYTES` | Default limits of 50 MiB and 1 GiB. Leave headroom for the selected plan and existing objects. |
+| `RENO_ACCOUNT_STORAGE_BYTES`, `RENO_SITE_STORAGE_BYTES` | Default limits of 50 MiB and 900 MB. Leave headroom for the selected plan and existing objects. |
 | `RENO_MEDIA_READ_LINKS_PER_MINUTE` | 60 newly signed browser links per account by default. Existing bearer links can still download until the provider rejects them. |
-| `RENO_MEDIA_READ_TTL_SECONDS`, `RENO_RETENTION_DAYS`, `RENO_CLEANUP_SECRET` | Up to 600-second authorized reads, seven-day default cloud retention and cleanup scheduler credential. On Vercel Cron, set its `CRON_SECRET` to the same value. |
+| `RENO_MEDIA_READ_TTL_SECONDS`, `RENO_RETENTION_DAYS` | Up to 600-second authorized reads and seven-day default cloud retention |
+| `CRON_SECRET`, `RENO_CLEANUP_SECRET` | Use `CRON_SECRET` for Vercel Cron. The optional `RENO_CLEANUP_SECRET` takes precedence when set. Set both to the same value if using the override with Vercel Cron. |
 
-Register the exact HTTPS Google callback `https://<public-host>/api/auth/callback/google`. Set the Google OAuth audience and publishing status, verify branding as required, keep the identity scopes minimal, and test an external Google account outside the team. Provide the support contact and public privacy policy URL required by the consent setup. [OAuth app state](https://developers.google.com/identity/protocols/oauth2/production-readiness/overview) · [Google OAuth policies](https://developers.google.com/identity/protocols/oauth2/policies)
+Database budgets allow 20 new upload authorizations and 100 new browser read links per account per UTC day, and 200 uploads and 1,000 read links site-wide. Account and site read allowances also count estimated original bytes at 100 MB and 1 GB, respectively. Reservations are made before signing, so a signing failure may consume an allowance. Supabase measures actual bytes transferred, including repeat reads with existing links.
+
+Register the exact HTTPS Google callback `https://<public-host>/api/auth/callback/google`. Set the Google OAuth audience and publishing status, verify branding as required, keep the identity scopes minimal, and test an external Google account outside the team. Review the provider and retention disclosures in `/privacy`, configure its support contact, and use the public HTTPS privacy URL in the consent setup. [OAuth app state](https://developers.google.com/identity/protocols/oauth2/production-readiness/overview) · [Google OAuth policies](https://developers.google.com/identity/protocols/oauth2/policies)
+
+Build and run with Node.js 24, as specified in `.nvmrc` and `package.json`. Build the production bundle with the intended public Supabase URL and publishable key. Keep Preview and Production credentials in their respective environments.
 
 ## Migrate the staging database
 
@@ -34,6 +40,8 @@ Register the exact HTTPS Google callback `https://<public-host>/api/auth/callbac
 6. Verify the database and Storage boundaries against the migrated staging project. Use a staging database DSN for the SQL checks. The evidence and operations SQL tests use disposable fixtures and roll back their changes. Supply the staging URL and keys as `RENO_ACCEPTANCE_SUPABASE_URL`, `RENO_ACCEPTANCE_SUPABASE_PUBLISHABLE_KEY` and `RENO_ACCEPTANCE_SUPABASE_SERVICE_ROLE_KEY` for the API test. The API test creates and removes fixtures in one disposable Storage namespace.
 
 If the cutover fails, pause traffic and keep the new private grants in place. Restore a compatible release or fix the migration forward. Migration 009 replaces the previous claim and completion RPC signatures, so the immediately preceding app also requires a compatibility fix to resume live operations. Restore the database and Storage together only after validating a separate restore, and preserve the original account mappings, tombstones and cumulative quota ledger.
+
+For a cloud build, Vercel runs a read-only check against the configured Supabase project. The check requires migration `202611300005` and a working server key. A failed build leaves the previous production deployment serving. Apply the pending migrations to the intended project as part of the cutover, then retry the deployment. The text-only Demo with no cloud configuration can build without Supabase.
 
 | Order | Migration | Change |
 | --- | --- | --- |
@@ -48,20 +56,23 @@ If the cutover fails, pause traffic and keep the new private grants in place. Re
 | 9 | [202611290009_ai_dispatch_and_rate_limit.sql](../supabase/migrations/202611290009_ai_dispatch_and_rate_limit.sql) | Separate status rate, reservation, dispatch, and result state |
 | 10 | [202611290012_publish_price_catalog.sql](../supabase/migrations/202611290012_publish_price_catalog.sql) | Publish the new catalog version with full catalog content checksum |
 | 11 | [202611290013_enforce_beta_model_call_ceiling.sql](../supabase/migrations/202611290013_enforce_beta_model_call_ceiling.sql) | Enforce the 500-reservation Beta ceiling at the database ledger |
+| 12 | [202611290014_bound_account_storage_and_retention.sql](../supabase/migrations/202611290014_bound_account_storage_and_retention.sql) | Bound record storage and private data traffic, and preserve saved homes during retention |
+| 13 | [202611290015_retry_model_preparation.sql](../supabase/migrations/202611290015_retry_model_preparation.sql) | Allow a retry of a failed preparation before provider dispatch |
+| 14 | [202611300002_publish_price_catalog.sql](../supabase/migrations/202611300002_publish_price_catalog.sql) | Publish the revised price catalog and content checksum |
+| 15 | [202611300003_bound_evidence_work.sql](../supabase/migrations/202611300003_bound_evidence_work.sql) | Bound new upload authorizations, photo verification attempts and new read-link issuance |
+| 16 | [202611300004_bound_cloud_analysis_admission.sql](../supabase/migrations/202611300004_bound_cloud_analysis_admission.sql) | Bound cloud analysis admission before account resolution and protect the dispatch lease |
+| 17 | [202611300005_account_snapshot_versions.sql](../supabase/migrations/202611300005_account_snapshot_versions.sql) | Return a private account snapshot version for conditional sync, and report the schema version to the cloud build check |
 
 ```bash
-psql "$RENO_ACCEPTANCE_DATABASE_URL" -v ON_ERROR_STOP=1 -f supabase/tests/beta_permissions.sql
-psql "$RENO_ACCEPTANCE_DATABASE_URL" -v ON_ERROR_STOP=1 -f supabase/tests/beta_evidence.sql
-psql "$RENO_ACCEPTANCE_DATABASE_URL" -v ON_ERROR_STOP=1 -f supabase/tests/beta_record_sync.sql
-psql "$RENO_ACCEPTANCE_DATABASE_URL" -v ON_ERROR_STOP=1 -f supabase/tests/beta_operations.sql
-psql "$RENO_ACCEPTANCE_DATABASE_URL" -v ON_ERROR_STOP=1 -f supabase/tests/beta_ai_dispatch.sql
-psql "$RENO_ACCEPTANCE_DATABASE_URL" -v ON_ERROR_STOP=1 -f supabase/tests/beta_model_call_ceiling.sql
+for test_file in supabase/tests/*.sql; do
+  psql "$RENO_ACCEPTANCE_DATABASE_URL" -v ON_ERROR_STOP=1 -f "$test_file" || exit 1
+done
 node scripts/check-staging-supabase.mjs
 ```
 
 ## Schedule cleanup and verify pauses
 
-- Schedule `/api/internal/cleanup` with `Authorization: Bearer <RENO_CLEANUP_SECRET>`. The route accepts POST and the GET used by Vercel Cron. Run at least daily and alert on failure or backlog so expired data is processed. Seven days is the default inactivity window. Each run works through bounded batches. Schedule additional runs to clear a backlog. Scheduling delays, retries and signed-upload grace can extend when bytes are physically removed. Run the job against staging and record both expired and failed-removal cases. Retain the usage ledger through the cleanup.
+- Schedule `/api/internal/cleanup` with the configured bearer secret. The route accepts POST and the GET used by Vercel Cron. Run at least daily and alert on failure or backlog so expired data is processed. Seven days since the last repair update is the default retention window for repairs and their photos. Saved homes remain available. Each run works through bounded batches. Schedule additional runs to clear a backlog. Scheduling delays, retries and signed-upload grace can extend when bytes are physically removed. Run the job against staging and record both expired and failed-removal cases. Retain the usage ledger through the cleanup.
 - Set `AI_PAUSED=true` and redeploy to stop new live model reservations. Validate with an untouched repair stage and the provider call count. Calls already sent to Qwen may finish or bill.
 - Keep the cumulative ledger when restoring or migrating the app. At the Beta allowance, new paid operations stop while report reads and completed results remain available. Run the model ceiling SQL fixture only against an isolated database before opening it to traffic. It creates synthetic reservations in a rolled-back transaction.
 - Confirm the actual provider model and region. The default is now `qwen3.7-flash`. Remove or replace explicit overrides for the retired `qwen3-vl-flash` after checking the model enabled on the target Model Studio account. Use separately approved inference for live provider acceptance. [Official retirement notice](https://www.alibabacloud.com/en/notice/model_studio_notice_on_the_postponed_retirement_of_selected_legacy_models_7d0)
@@ -76,9 +87,15 @@ node scripts/check-staging-supabase.mjs
 | Website runtime and traffic | Bounded app request bodies, scoped direct uploads and route authorization | Check CPU, memory time, invocations, transfer, logs and scheduler usage for the actual host plan. Configure alerts and supported spend pausing. On Vercel, Hobby is for personal non-commercial use and has included limits. Verify whether the Beta qualifies. Spend Management automatic production pause is a configurable Pro or eligible Enterprise feature. Vercel's default Functions request cap is 4.5 MB. Photo bytes go directly to Supabase. [Vercel pricing](https://vercel.com/pricing) · [Spend management](https://vercel.com/docs/spend-management) · [Function limits](https://vercel.com/docs/functions/limitations) |
 | Database, files and egress | Database reservations, bucket limits and scheduled cleanup | Monitor database and Storage separately. Supabase Free advertises 500 MB database, 1 GB file storage, and separate 5 GB egress and cached egress quotas. Check dashboard units and set the application below the actual Storage allowance after subtracting other files. A 1 GiB application setting can exceed a 1 GB limit. On Pro, enable Spend Cap for covered resources such as Storage, database disk and egress where applicable. Compute and some opt-in resources are billed independently. [Supabase pricing](https://supabase.com/pricing) · [Supabase cost controls](https://supabase.com/docs/guides/platform/cost-control) |
 
-The repository's `vercel.json` schedules the production cleanup route daily at 19:00 UTC. Set `CRON_SECRET` to the same value as `RENO_CLEANUP_SECRET` in Production before deploying this schedule. Vercel Hobby runs daily jobs with hour-level timing. Verify that the deployed schedule is enabled and check its run logs for failures. For other hosts, configure the HTTP method, authentication, cadence and retries separately. [Vercel Cron limits](https://vercel.com/docs/schedules/cron-jobs/usage-and-pricing) · [Vercel Cron security](https://vercel.com/docs/cron-jobs/manage-cron-jobs#securing-cron-jobs)
+The repository's `vercel.json` schedules the production cleanup route daily at 19:00 UTC. Set `CRON_SECRET` in Production before deploying this schedule. Existing Vercel installations using `RENO_CLEANUP_SECRET` should keep it aligned with `CRON_SECRET`. Vercel Hobby runs daily jobs with hour-level timing. Verify that the deployed schedule is enabled and check its run logs for failures. For other hosts, configure the HTTP method, authentication, cadence and retries separately. [Vercel Cron limits](https://vercel.com/docs/schedules/cron-jobs/usage-and-pricing) · [Vercel Cron security](https://vercel.com/docs/cron-jobs/manage-cron-jobs#securing-cron-jobs)
 
 Configure an ingress limit for bursts of requests to auth and write-heavy API paths. On Vercel, project WAF rate limiting is available on all plans, with one rule per Hobby project and up to 40 on Pro under the published limits. Confirm the billing and matching options for the selected account. An IP-based rule reduces traffic before it reaches the app. The database separately limits work by the verified Google account and the site. [Vercel WAF rate limiting](https://vercel.com/docs/vercel-firewall/vercel-waf/rate-limiting)
+
+The database limits each account to 90 private data operations per minute, 25 active homes and 100 active repairs. It also caps total home and repair records, including tombstones, at 500 and 2,000 respectively. Track capacity rejections and database growth when choosing an invitation size.
+
+Cloud AI admission allows up to 24 foreground requests per account per minute and 64 per UTC day. The eight site partitions allow up to 192 requests per minute and 2,048 per UTC day in aggregate. Status-only checks retain their separate rolling window. Provider calls retain the separate model reservation limits.
+
+Evidence issuance allows up to 20 new uploads, 100 new browser read links and 100 MB of associated source bytes per account per UTC day. Site limits are 200 uploads, 1,000 links and 1 GB of associated source bytes. Verification work is capped at three attempts per reserved photo. Existing bearer links can continue to download bytes directly from Storage, so track actual Storage egress and confirm the provider's spend controls for the selected plan.
 
 Record the chosen Google, Alibaba Cloud, Supabase and hosting project settings during acceptance. The documented plan features are provider capabilities. The account configuration and live billing behavior must be verified in those consoles.
 
@@ -97,12 +114,14 @@ The optional cloud browser suite uses a disposable Supabase stack on localhost w
 RENO_BROWSER_CLOUD=1 RENO_BROWSER_USE_DEV=1 npm run test:browser
 ```
 
-The live AI HTTP regression uses the production build, the same disposable localhost Supabase, and a loopback provider stub. It verifies the app's outbound call count, quota and pause behavior, pending replay, and handling of an ambiguous response. This test uses synthetic sessions and charges no Qwen account.
+The cloud HTTP suite uses the production build, the same disposable localhost Supabase, and a loopback provider stub. It verifies outbound call counts, quotas, pauses, pending replay and handling of an ambiguous response. It also invokes the cleanup endpoint with a Vercel-style credential and verifies expiration, physical photo removal, home retention and repeat runs. The tests use synthetic sessions and charge no Qwen account.
 
 ```bash
 npm run build
 node --test tests/integration/live-ai.mjs
 ```
+
+The `cloud-integration` GitHub Actions job starts a disposable local Supabase stack, applies the migrations, runs the SQL and REST/Storage checks, and tests the production build against Chromium and the loopback provider. Its results cover synthetic accounts and provider responses. Record the separate hosted staging results below.
 
 ## Acceptance matrix
 
@@ -124,7 +143,7 @@ Use two disposable Google accounts and synthetic records. Capture the commit, de
 | T12 | Return 503 during delete and reload, then retry from two devices | Pending deletion stays hidden. A stale write cannot recreate the deleted repair. |
 | T13 | Clean browser cache with direct result, review, question and contractor links | The matching account hydrates each route from the cloud, with a recoverable failure state if unavailable. |
 | T14 | Create a repair for home A and switch the active home to B | History, final report and print still refer to A. |
-| T15 | Edit → Cancel → Continue, then Edit → Save → Continue | Cancel keeps the original. Save submits the edited version with its own confirmation event. |
+| T15 | Edit → Cancel → Confirm and generate report, then repeat with Edit → Save on another repair | Cancel keeps the original. Confirmation submits the latest saved revision. |
 | T16 | Reload pending final processing and simulate a lost supplier response | The final stage resumes with the confirmed brief. Ambiguous outcomes are shown as unknown and do not retry automatically. |
 | T17 | Delay a model response and delete or edit before it returns | A stale response does not recreate the repair or overwrite later edits. |
 | T18 | Introduce a corrupt record plus compatible older records | Invalid data is isolated. Compatible historical repairs remain readable. |
@@ -135,6 +154,11 @@ Use two disposable Google accounts and synthetic records. Capture the commit, de
 | T23 | Small and short viewport, keyboard and focus checks | Question content scrolls, Continue is reachable, and keyboard focus follows the active control. |
 | T24 | Existing account, file and quota before and after an Auth.js secret rotation in staging | Owner and data remain associated. A verified user's text-only legacy Demo cache can migrate once on that device. |
 | T25 | Run retention and enable each pause switch with an outstanding upload token | Expired cloud data is processed, usage remains, new operations stop, and residual Storage token behavior matches provider expiry. |
+| T26 | Open the public privacy page and sign in from a protected return URL | The privacy page is readable before sign-in. Sign-in returns to an allowed application route, and the browser CSP allows the application to hydrate. |
+| T27 | Reach the private data rate or active record limits, then run retention | The app communicates the limit. Expired repairs and evidence are removed, and saved homes remain. |
+| T28 | Reach the per-account or site photo issuance limit, then retry an outstanding verification | New issuances are throttled. Verification attempts are bounded, and already attached photos still follow the authorized read-link path. |
+| T29 | Burst cloud AI admission requests across accounts | Admission throttles before account resolution. No extra model reservation or provider dispatch occurs. |
+| T30 | Reopen account data, then edit or delete it on another device | Unchanged snapshots avoid transferring full records. The changed version is read and records are fetched in bounded pages. |
 
 ## Verification results
 

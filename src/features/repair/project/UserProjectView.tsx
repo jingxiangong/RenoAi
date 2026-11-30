@@ -16,7 +16,7 @@ import {
   WalletCards,
   Wrench,
 } from "lucide-react";
-import { EvidencePhoto } from "./EvidencePhoto";
+import { ReportPhotos, useReportPhotos } from "./ReportPhotos";
 import { PriceSources } from "./PriceSources";
 import { analysisSourceLabel, priceDisplay } from "./report-presentation";
 
@@ -31,6 +31,7 @@ export function UserProjectView({ project, description, category, propertyName }
   const price = priceDisplay(pricing, project.source);
   const photos = project.evidence.photos;
   const duration = project.problem.duration?.trim();
+  const photoState = useReportPhotos(photos);
   const observations = [
     project.problem.observed_problem,
     duration && duration.toLowerCase() !== "unknown" ? `Present for ${duration}` : undefined,
@@ -58,9 +59,7 @@ export function UserProjectView({ project, description, category, propertyName }
             <div className="issue-type"><small><CircleAlert size={12} /> Issue type</small><span>{category || humanise(project.problem.affected_item)}</span></div>
           </div>
         </div>
-        {photos.length > 0 && <div className="evidence-gallery" aria-label="Submitted photos">
-          {photos.map((photo, index) => <EvidencePhoto key={photo.id} requestId={project.request_id} photo={photo} className="evidence-thumbnail" alt={`Repair photo ${index + 1}`} openable />)}
-        </div>}
+        <ReportPhotos requestId={project.request_id} photos={photos} state={photoState} />
       </section>
 
       <section className="brief-section assessment-section">
@@ -97,9 +96,9 @@ export function UserProjectView({ project, description, category, propertyName }
       </section>
 
       <div className="brief-actions no-print">
-        <Link className="save-request" href="/requests"><BookmarkCheck size={17} /> View saved requests</Link>
-        <button className="export-brief" type="button" onClick={() => window.print()}><FileText size={17} /> Export PDF</button>
-        <Link className="contractor-view-link" href={`/requests/${project.request_id}/contractor`}><Wrench size={17} /> Contractor format</Link>
+        <Link className="save-request" href="/requests" prefetch={false}><BookmarkCheck size={17} /> View saved requests</Link>
+        <button className="export-brief" type="button" disabled={photoState.loading} onClick={() => window.print()}><FileText aria-hidden size={17} /> {photoState.loading ? "Loading photos…" : "Export PDF"}</button>
+        <Link className="contractor-view-link" href={`/requests/${project.request_id}/contractor`} prefetch={false}><Wrench size={17} /> Contractor format</Link>
       </div>
     </article>
   );

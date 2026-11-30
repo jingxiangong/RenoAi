@@ -5,7 +5,7 @@ const MAX_RECOMMENDATION_LENGTH = 8_000;
 const MAX_DURATION_LENGTH = 500;
 const missingAdvice = /^(?:unknown|none|n\/?a|null|not (?:known|available|provided))[.!]?$/i;
 const unknownCause = /^(?:unknown|unclear|undetermined|not known|insufficient (?:data|information))[.!]?$/i;
-const monetaryAmount = /(?:\p{Sc}|\b(?:SGD|USD)\b)\s*\d|\b\d[\d,.]*\s*(?:SGD|USD|(?:Singapore |US )?dollars?|bucks)\b/iu;
+const monetaryAmount = /(?:\p{Sc}|\b(?:SGD|USD|MYR|CNY|RMB)\b)\s*\p{Nd}|\p{Nd}[\p{Nd},.]*\s*(?:SGD|USD|MYR|CNY|RMB|(?:Singapore |US )?dollars?|bucks)\b|[\p{Nd}零一二三四五六七八九十百千万]+\s*(?:新加坡元|新币|美元|人民币|块钱|元(?![件素材]))/iu;
 
 export const RepairResultSchema = z.object({
   likely_issue: z.string().max(MAX_ISSUE_LENGTH),

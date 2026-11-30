@@ -81,6 +81,7 @@
 }
 .home-type-list { display: grid; gap: 12px; margin-top: 41px; }
 .home-type-option {
+  position: relative;
   display: flex;
   width: 100%;
   height: 78px;
@@ -102,7 +103,8 @@
 .home-type-option:nth-child(3) { height: 81px; }
 .home-type-option:nth-child(4) { height: 80px; }
 .home-type-option.selected { border-color: #3e5d8a; background: #d5dde8; }
-.home-type-option:focus-visible { outline: 3px solid rgba(62, 93, 138, .22); outline-offset: 2px; }
+.home-type-option:has(input:focus-visible) { outline: 3px solid #3e5d8a; outline-offset: 2px; }
+.home-type-input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: pointer; }
 .home-type-copy { display: flex; align-items: center; gap: 16px; }
 .home-type-option:nth-child(2) .home-type-copy,
 .home-type-option:nth-child(3) .home-type-copy { gap: 18px; }

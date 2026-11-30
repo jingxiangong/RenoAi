@@ -1,7 +1,8 @@
 "use client";
 
 import Image from "next/image";
-import { useEffect, useState } from "react";
+import Link from "next/link";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import { useRouter } from "next/navigation";
 import { useLocalStore, useSyncState } from "@/features/account-data/context";
 import { newId } from "@/lib/utils";
@@ -37,65 +38,73 @@ export function OnboardingForm({ isAddingProperty = false }: { isAddingProperty?
   const localStore = useLocalStore();
   const syncState = useSyncState();
   const router = useRouter();
-  const [initialHome, setInitialHome] = useState<{ property?: ReturnType<typeof localStore.property> }>();
+  const heading = useRef<HTMLHeadingElement>(null);
+  const areaInput = useRef<HTMLInputElement>(null);
+  const savedHome = useRef(false);
   const [error, setError] = useState("");
   const [step, setStep] = useState<1 | 2>(1);
   const [homeType, setHomeType] = useState<Property["home_type"]>("HDB");
   const [area, setArea] = useState("");
+  const homesAvailable = syncState.mode === "cloud" || syncState.mode === "local";
+  const hasExistingHome = homesAvailable && localStore.properties().length > 0;
+  const continueToHome = !isAddingProperty && hasExistingHome;
 
   useEffect(() => {
-    if (initialHome || syncState.loading || syncState.mode === "unavailable") return;
-    const property = isAddingProperty ? undefined : localStore.property(localStore.selectedProperty().id);
-    // eslint-disable-next-line react-hooks/set-state-in-effect -- Initialize editable form state from browser storage once.
-    setInitialHome({ property });
-    if (property) {
-      setHomeType(property.home_type);
-      setArea(property.address.address_line);
-    }
-  }, [initialHome, isAddingProperty, localStore, syncState.loading, syncState.mode]);
+    if (continueToHome) router.replace("/home");
+  }, [continueToHome, router]);
 
-  function submit(e: React.FormEvent) {
-    e.preventDefault();
+  function changeStep(next: 1 | 2) {
+    setError("");
+    setStep(next);
+    window.requestAnimationFrame(() => heading.current?.focus());
+  }
+
+  function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (savedHome.current) return;
+    const neighborhood = area.trim();
+    if (!neighborhood) {
+      setError("Enter your neighborhood or town.");
+      areaInput.current?.focus();
+      return;
+    }
     const propertyCount = localStore.properties().length;
-    const property = initialHome?.property;
-    if (!isAddingProperty && !property && propertyCount > 0) {
-      setError("A home was added in another tab. Reopen this page before editing it.");
+    if (!isAddingProperty && propertyCount > 0) {
+      router.replace("/home");
       return;
     }
     const saved = localStore.saveProperty({
-      id: property?.id || newId("property"),
+      id: newId("property"),
       user_id: "user_local",
-      name: property?.name || (propertyCount ? `My Home ${propertyCount + 1}` : "My Home"),
+      name: propertyCount ? `My Home ${propertyCount + 1}` : "My Home",
       home_type: homeType,
-      address: {
-        postal_code: property?.address.postal_code || "",
-        address_line: area.trim(),
-        ...(property?.address.unit_number ? { unit_number: property.address.unit_number } : {}),
-      },
-      created_at: property?.created_at || new Date().toISOString(),
-    }, property);
-    if (saved) router.push("/home");
-    else setError("This home could not be saved. If it was edited elsewhere, reopen it before changing it again.");
+      address: { postal_code: "", address_line: neighborhood },
+      created_at: new Date().toISOString(),
+    });
+    if (saved) {
+      savedHome.current = true;
+      router.replace("/home");
+    } else setError("This home could not be saved. Try again.");
   }
 
-  if (!initialHome || syncState.loading || syncState.mode === "unavailable") {
+  if (!homesAvailable || continueToHome) {
     return (
       <main className="onboarding-page">
-        <p role="status">{syncState.mode === "unavailable" ? "Your homes are currently unavailable." : "Loading your homes…"}</p>
+        <p role="status">{continueToHome ? "Opening your homes…" : syncState.loading ? "Loading your homes…" : "Your homes are currently unavailable."}</p>
       </main>
     );
   }
 
   if (step === 2) {
     return (
-      <main className="onboarding-page" data-node-id="107:1265">
-        <form className="onboarding-details" onSubmit={submit} data-node-id="107:1266">
+      <main className="onboarding-page">
+        <form className="onboarding-details" onSubmit={submit}>
           <div className="onboarding-navigation">
             <button
               className="onboarding-back"
               type="button"
               aria-label="Back to home type"
-              onClick={() => setStep(1)}
+              onClick={() => changeStep(1)}
             >
               <svg viewBox="0 0 24 24" aria-hidden="true">
                 <path d="m15 18-6-6 6-6" />
@@ -105,22 +114,24 @@ export function OnboardingForm({ isAddingProperty = false }: { isAddingProperty?
           </div>
           <div className="onboarding-area">
             <div className="onboarding-area-content">
-              <h1>Which area is<br />your home in?</h1>
+              <h1 ref={heading} tabIndex={-1}>Which area is<br />your home in?</h1>
               <div className="onboarding-area-field">
                 <label>
                   <Image src="/onboarding/location.svg" alt="" width={18} height={20} />
                   <input
+                    ref={areaInput}
                     aria-label="Home area"
-                    aria-describedby="home-area-hint"
+                    aria-describedby={error ? "home-area-hint home-area-error" : "home-area-hint"}
+                    aria-invalid={error && !area.trim() ? true : undefined}
                     placeholder="Enter your area, e.g. Tampines"
                     maxLength={300}
                     value={area}
-                    onChange={(event) => setArea(event.target.value)}
+                    onChange={(event) => { setArea(event.target.value); setError(""); }}
                     required
                   />
                 </label>
-                <p id="home-area-hint">Enter your neighborhood or town only.</p>
-                {error && <p role="alert">{error}</p>}
+                <p id="home-area-hint">Enter your Singapore neighborhood or town only.</p>
+                {error && <p id="home-area-error" role="alert">{error}</p>}
               </div>
             </div>
             <button className="onboarding-continue" type="submit">Get Started</button>
@@ -131,13 +142,18 @@ export function OnboardingForm({ isAddingProperty = false }: { isAddingProperty?
   }
 
   return (
-    <main className="onboarding-page" data-node-id="107:1221">
-      <div className="onboarding-flow" data-node-id="107:1222">
-        <Stepper step={1} />
+    <main className="onboarding-page">
+      <div className="onboarding-flow">
+        <div className="onboarding-navigation">
+          {isAddingProperty && <Link className="onboarding-back" href="/home" aria-label="Cancel adding home">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m15 18-6-6 6-6" /></svg>
+          </Link>}
+          <Stepper step={1} />
+        </div>
 
         <section className="onboarding-question">
           <div className="onboarding-intro">
-            <h1>What type of home is this？</h1>
+            <h1 ref={heading} tabIndex={-1}>What type of home is this?</h1>
             <p>This helps us tailor the best<br />solutions for you.</p>
           </div>
 
@@ -145,29 +161,23 @@ export function OnboardingForm({ isAddingProperty = false }: { isAddingProperty?
             {homeTypes.map((item) => {
               const selected = item.label === homeType;
               return (
-                <button
-                  className={`home-type-option${selected ? " selected" : ""}`}
-                  type="button"
-                  role="radio"
-                  aria-checked={selected}
-                  onClick={() => setHomeType(item.label)}
-                  key={item.label}
-                >
+                <label className={`home-type-option${selected ? " selected" : ""}`} key={item.label}>
+                  <input className="home-type-input" type="radio" name="home-type" value={item.label} checked={selected} onChange={() => setHomeType(item.label)} />
                   <span className="home-type-copy">
                     <span className="home-type-icon">
                       <Image src={item.icon} alt="" width={item.width} height={item.height} />
                     </span>
                     <span>{item.label}</span>
                   </span>
-                  <span className={`home-type-radio${selected ? " selected" : ""}`}>
+                  <span className={`home-type-radio${selected ? " selected" : ""}`} aria-hidden>
                     {selected && <Image src="/onboarding/check.svg" alt="" width={12} height={9} />}
                   </span>
-                </button>
+                </label>
               );
             })}
           </div>
 
-          <button className="onboarding-continue" type="button" onClick={() => setStep(2)}>Continue</button>
+          <button className="onboarding-continue" type="button" onClick={() => changeStep(2)}>Continue</button>
         </section>
       </div>
     </main>

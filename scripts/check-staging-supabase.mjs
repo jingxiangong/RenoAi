@@ -23,7 +23,7 @@ const visitor = createClient(url, publishableKey, {
   global: { ...options.global, headers: { "x-reno-owner": "invalid-acceptance-owner" } },
 });
 
-const privateTables = [
+const serverReadTables = [
   "reno_properties",
   "reno_requests",
   "reno_accounts",
@@ -33,9 +33,19 @@ const privateTables = [
   "reno_media_link_windows",
 ];
 
-for (const table of privateTables) {
+for (const table of serverReadTables) {
   const appRead = await admin.from(table).select("*", { head: true }).limit(1);
   assert(!appRead.error, `Server key cannot read ${table}: ${appRead.error?.code}`);
+}
+
+const internalTables = [
+  "reno_account_data_windows",
+  "reno_ai_admission_windows",
+  "reno_ai_status_windows",
+  "reno_evidence_daily_usage",
+];
+
+for (const table of [...serverReadTables, ...internalTables]) {
   const outsideRead = await visitor.from(table).select("*").limit(1);
   assert(["42501", "PGRST205"].includes(outsideRead.error?.code), `Expected denied REST access to ${table}.`);
 }

@@ -67,7 +67,7 @@ Postgres 优先于浏览器草稿决定已同步记录和删除状态，也是�
 | R08 · P1 · 分析阶段与幂等 | 重放或晚到结果会重复消耗额度、覆盖新版本或复活删除。 | 既有阶段、操作和 CAS 保留。本轮增加派发前检查与状态重取限频。隔离 SQL 和 HTTP 验证。中等改动。重放引起新派发阻塞。 [009](../supabase/migrations/202611290009_ai_dispatch_and_rate_limit.sql) |
 | R09 · P1 · 云端深链接 | 新设备无缓存时可能误报不存在或重复建立房屋。 | 保留统一 hydration，本轮缩短会话复核路径。四个深链接用空缓存和真实本地 API 验证。低改动。已有记录无法恢复阻塞核心流程。 [`context.tsx`](../src/features/account-data/context.tsx#L75) |
 | R10 · P1 · 编辑取消 | 草稿残留可使用户确认从未保存的内容。 | 进入本轮时已解决，保留确认过程，Cancel 与 Save 两支均验证。低改动。版本不符阻塞。 [`ReviewBrief.tsx`](../src/features/repair/brief/ReviewBrief.tsx) |
-| R11 · P1 · 报告附件与建议 | 截断建议或不安全导出会失去安全信息或暴露照片能力。 | 维持两种报告全文、两图和打印安全。历史视频保留元数据，新视频关闭。本轮减少不必要签读。Chromium PDF 实测。低改动。裁切或签名进入导出阻塞。 [`EvidencePhoto.tsx`](../src/features/repair/project/EvidencePhoto.tsx#L10) |
+| R11 · P1 · 报告附件与建议 | 截断建议或不安全导出会失去安全信息或暴露照片能力。 | 维持两种报告全文、两图和打印安全。历史视频保留元数据，新视频关闭。本轮减少不必要签读。Chromium PDF 实测。低改动。裁切或签名进入导出阻塞。 [`EvidencePhoto.tsx`](../src/features/repair/evidence/EvidencePhoto.tsx) |
 | R12 · P0 · 文件许可及清理 | 持有长期签名、超量上传或清理丢失预约会造成暴露和成本。 | 保留两张/5 MiB、原子预约、短签名与失败清理，本轮新增签读窗口。真实隔离服务通过。中等改动。托管旧长期 URL、CDN 和调度待处理，影响生产数据时阻塞。 [`evidence.ts`](../src/server/storage/evidence.ts#L61) · [008](../supabase/migrations/202611290008_media_link_rate_limit.sql) |
 | R13 · P0 · 永久账号映射 | 旧 owner 随 AUTH_SECRET，非 Gmail 的已验证地址可能被重新分配给另一 subject。 | 稳定映射保留。本轮限制首次自动认领，既有绑定不改，受管理邮箱独立核验。函数单测和隔离历史升级测试。中等改动。有旧生产记录时先验绑定。 [`account.ts`](../src/server/account.ts) · [`legacy-google-email.ts`](../src/lib/legacy-google-email.ts) |
 | R14 · P1 · 校验和确认 | 漏校验阶段、关联或输出可能损坏记录，确认字段可能误代表用户提交。 | 共享 schema、迁移和版本化确认保留。本轮拒绝空模型字段并强化历史确认处理。SQL、Node 与浏览器。低改动。版本绕过阻塞。 [`repair-request.schema.ts`](../src/schemas/repair-request.schema.ts) · [`repair-result.schema.ts`](../src/schemas/repair-result.schema.ts) |
@@ -84,11 +84,11 @@ Postgres 优先于浏览器草稿决定已同步记录和删除状态，也是�
 | N02 · P0 · 可重分配的历史邮箱 | 已验证外部或 Workspace 邮箱与原主人的 Google subject 缺少永久对应，首次自动迁移会跨账号认领历史。 | 自动关联收窄到 Google 消费者邮箱，已保存稳定映射保留。受管理的旧账号需独立核验和预演，当前无生产数据迁移。低改动。无法证明历史归属时阻塞对应账号的迁移。 [`legacy-google-email.ts`](../src/lib/legacy-google-email.ts) |
 | N03 · P1 · 状态查询与模型派发 | 已有操作状态可重复查询，预约之后外部请求和账单边界原先难以查证。 | 共享分钟窗，派发前再查活动版本与 lease，分别记录预约、尝试、成功/未知和供应商返回的 token。费用以账单为准。中等改动。重复派发阻塞。 [009](../supabase/migrations/202611290009_ai_dispatch_and_rate_limit.sql) |
 | N04 · P1 · 已退役默认模型 | 托管工作区若采用原默认，则使用官方已宣布退役的视觉型号。 | 默认改为 `qwen3.7-flash`，保留显式 override。合成 HTTP 验证派发、请求格式和错误边界。中等改动。真实账号的模型、区域和费用配置未验证，启用 Live 前阻塞。 [Model Studio 模型退役公告](https://www.alibabacloud.com/en/notice/model_studio_notice_on_the_postponed_retirement_of_selected_legacy_models_7d0) |
-| N05 · P1 · 媒体读取放大 | 历史列表和进行中页面同时请求相同首图，闲置页反复续签。 | 减少重复签名，历史图按可见性加载，每账号共享签读上限。新签读限制不能限制旧能力凭证或已缓存字节的下载。中等改动。至少先配托管流量告警。 [`EvidencePhoto.tsx`](../src/features/repair/project/EvidencePhoto.tsx#L10) · [008](../supabase/migrations/202611290008_media_link_rate_limit.sql) |
+| N05 · P1 · 媒体读取放大 | 历史列表和进行中页面同时请求相同首图，闲置页反复续签。 | 减少重复签名，历史图按可见性加载，每账号共享签读上限。新签读限制不能限制旧能力凭证或已缓存字节的下载。中等改动。至少先配托管流量告警。 [`EvidencePhoto.tsx`](../src/features/repair/evidence/EvidencePhoto.tsx) · [008](../supabase/migrations/202611290008_media_link_rate_limit.sql) |
 | N06 · P2 · 响应头与 CI 供应链 | 可变 tag、持久 checkout token 和没有 frame 限制会增加依赖与界面风险。 | 官方 Actions 固定 SHA，CI 跳过 lifecycle 脚本，安全响应头与 Playwright 断言通过。OAuth 域名与 WAF 在实际托管验。低改动。 [`next.config.ts`](../next.config.ts#L3) · [CI](../.github/workflows/checks.yml) |
 | N07 · P0 · 已切换会话被重复刷新 | Auth.js 的包装器在业务响应上追加滚动 JWT cookie，A 的长操作可能晚于 B 登录，导致浏览器写回 A。生产构建的合成切换测试捕获了竞态。 | 业务请求只读取会话，Proxy 及会话 GET 去除滚动响应 Cookie。剩余 OAuth 和退出操作由 Auth.js 处理。补发一次并发焦点检查。中等改动，重新应用旧会话则阻塞。 [回归](../tests/browser/demo.spec.mjs) · [`repair/route-handler.ts`](../src/server/repair/route-handler.ts) |
 | N08 · P1 · 会话错误日志含身份资料 | 过期 JWT 的默认错误日志带解码后的 subject、邮箱和 profile。已用合成过期登录在本地生产构建中复现。 | 预期过期不写错误日志，其余只记录 Auth.js 错误类别。隔离 HTTP 测试检查过期合成邮箱不出现在子进程日志。低改动。真实平台的访问和经由代理的日志仍待核对。 [`auth.ts`](../src/auth.ts#L35) · [HTTP 回归](../tests/integration/live-ai.mjs) |
-| N09 · P1 · 带照片的窄屏发送 | 文本区失去焦点时底栏可在指针松开前恢复固定布局，遮住发送按钮。隔离 Chromium 使用两张照片复现。 | 将移动布局绑定到编辑卡片的 `focus-within`，直到焦点移出卡片。隔离两图直传恢复。低改动。真机验证仍需在暂存完成。 [`home.css`](../src/app/home/home.css#L24) · [云流程回归](../tests/browser/cloud.spec.mjs) |
+| N09 · P1 · 带照片的窄屏发送 | 文本区失去焦点时底栏可在指针松开前恢复固定布局，遮住发送按钮。隔离 Chromium 使用两张照片复现。 | 将移动布局绑定到编辑卡片的 `focus-within`，直到焦点移出卡片。隔离两图直传恢复。低改动。真机验证仍需在暂存完成。 [`home.css`](../src/app/%28account%29/home/home.css#L24) · [云流程回归](../tests/browser/cloud.spec.mjs) |
 
 ## 评价与发布条件
 

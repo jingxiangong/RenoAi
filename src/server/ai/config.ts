@@ -1,6 +1,6 @@
 import "server-only";
 
-import { privateCloudConfigured } from "@/server/supabase";
+import { localStorageModeConfigured, privateCloudConfigured } from "@/server/supabase";
 
 export type AnalysisSource = "demo" | "live";
 
@@ -10,7 +10,8 @@ export function getAnalysisAvailability() {
   const mode: AnalysisSource = process.env.AI_DEMO_MODE?.trim().toLowerCase() === "false" ? "live" : "demo";
   const pauseSetting = process.env.AI_PAUSED?.trim().toLowerCase();
   const paused = Boolean(pauseSetting && pauseSetting !== "false");
-  const available = mode === "demo" || (!paused && privateCloudConfigured() && Boolean(process.env.QWEN_API_KEY?.trim()));
+  const cloud = privateCloudConfigured();
+  const available = mode === "demo" ? cloud || localStorageModeConfigured() : !paused && cloud && Boolean(process.env.QWEN_API_KEY?.trim());
   return { mode, available, paused };
 }
 

@@ -2,29 +2,14 @@
 
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { Check, ChevronDown, Home, Plus, Trash2, UserRound } from "lucide-react";
+import { Check, ChevronDown, ClipboardList, Home, Plus, Trash2 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { useLocalStore } from "@/features/account-data/context";
 import { cn } from "@/lib/utils";
 import type { Property } from "@/schemas/property.schema";
+import { AccountAvatar, type AccountUser } from "./AccountAvatar";
 
-export type MobileAccountUser = { name?: string | null; email?: string | null; image?: string | null };
-
-export function AccountAvatar({ user, className = "brief-avatar", href = "/settings" }: { user?: MobileAccountUser; className?: string; href?: string | null }) {
-  const initial = user?.name?.trim().charAt(0).toUpperCase() || user?.email?.charAt(0).toUpperCase();
-  const content = user?.image
-    // eslint-disable-next-line @next/next/no-img-element -- The provider avatar loads with no referrer and through no app cache.
-    ? <img src={user.image} alt="" referrerPolicy="no-referrer" />
-    : initial
-      ? <span aria-hidden>{initial}</span>
-      : <UserRound aria-hidden size={18} strokeWidth={1.8} />;
-
-  return href
-    ? <Link className={className} href={href} aria-label="Open settings">{content}</Link>
-    : <span className={className}>{content}</span>;
-}
-
-export function MobileHeader({ user }: { user?: MobileAccountUser }) {
+export function MobileHeader({ user }: { user?: AccountUser }) {
   const localStore = useLocalStore();
   const [property, setProperty] = useState<Property>();
   const [properties, setProperties] = useState<Property[]>([]);
@@ -90,7 +75,7 @@ export function MobileHeader({ user }: { user?: MobileAccountUser }) {
           onClick={() => { setDeleteError(""); setOpen((value) => !value); }}
         >
           <Home aria-hidden size={16} strokeWidth={1.8} />
-          <span>{property ? `${property.home_type} · ${property.name}` : "My Home"}</span>
+          <span>{property ? `${property.home_type} · ${property.name}` : "Choose a home"}</span>
           <ChevronDown className={cn("brief-property-chevron", open && "open")} aria-hidden size={10} strokeWidth={1.8} />
         </button>
 
@@ -124,7 +109,7 @@ export function MobileHeader({ user }: { user?: MobileAccountUser }) {
               })}
             </div>
             {deleteError && <p className="brief-property-menu-label" role="alert">{deleteError}</p>}
-            <Link className="brief-add-property" href="/onboarding?mode=new" onClick={() => setOpen(false)}>
+            <Link className="brief-add-property" href="/onboarding?mode=new" prefetch={false} onClick={() => setOpen(false)}>
               <span><Plus aria-hidden size={17} strokeWidth={1.8} /></span>
               Add property
             </Link>
@@ -143,15 +128,13 @@ export function MobileBottomNav() {
 
   return (
     <nav className="brief-bottom-nav" aria-label="Primary navigation">
-      <Link className={cn("brief-nav-item", isHome && "active")} href="/home">
-        <span className="brief-nav-icon home" aria-hidden />
+      <Link className={cn("brief-nav-item", isHome && "active")} href="/home" prefetch={false} aria-current={isHome ? "page" : undefined}>
+        <Home aria-hidden size={21} strokeWidth={1.8} />
         <span>Home</span>
-        {isHome && <i className="brief-nav-underline" aria-hidden />}
       </Link>
-      <Link className={cn("brief-nav-item", isRequests && "active")} href="/requests">
-        <span className="brief-nav-icon requests" aria-hidden />
+      <Link className={cn("brief-nav-item", isRequests && "active")} href="/requests" prefetch={false} aria-current={isRequests ? "page" : undefined}>
+        <ClipboardList aria-hidden size={21} strokeWidth={1.8} />
         <span>Requests</span>
-        {isRequests && <i className="brief-nav-underline" aria-hidden />}
       </Link>
     </nav>
   );

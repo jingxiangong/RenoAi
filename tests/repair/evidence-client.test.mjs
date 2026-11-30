@@ -1,21 +1,27 @@
 import assert from "node:assert/strict";
-import { registerHooks } from "node:module";
+import "../support/register-app-modules.mjs";
 import { test } from "node:test";
 
-registerHooks({
-  resolve(specifier, context, next) {
-    if (specifier.startsWith("@/")) return next(new URL(`../../src/${specifier.slice(2)}.ts`, import.meta.url).href, context);
-    if (specifier.startsWith(".") && context.parentURL?.includes("/src/") && !specifier.endsWith(".ts")) {
-      return next(`${specifier}.ts`, context);
-    }
-    return next(specifier, context);
-  },
-});
 
-const { appendAttachments, prepareRepairEvidence } = await import("../../src/features/repair/input/repair-evidence.ts");
-const { requestPrivateMedia } = await import("../../src/features/repair/private-media.ts");
+const { appendAttachments, prepareRepairEvidence } = await import("../../src/features/repair/evidence/repair-evidence.ts");
+const { requestPrivateMedia } = await import("../../src/features/repair/evidence/private-media.ts");
 
 const attachment = (id, type = "image/jpeg", size = 3) => ({ id, file: new File([new Uint8Array(size)], `${id}.sample`, { type }) });
+
+function useStorageFixture(context) {
+  const env = {
+    NEXT_PUBLIC_SUPABASE_URL: "https://supabase.fixture.test",
+    NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY: "synthetic-publishable-key",
+  };
+  for (const [name, value] of Object.entries(env)) {
+    const previous = process.env[name];
+    process.env[name] = value;
+    context.after(() => {
+      if (previous === undefined) delete process.env[name];
+      else process.env[name] = previous;
+    });
+  }
+}
 
 test("attachment selection excludes video, oversized photos and a third photo", () => {
   const first = attachment("first");
@@ -32,18 +38,7 @@ test("attachment selection excludes video, oversized photos and a third photo", 
 });
 
 test("a failed second direct upload cancels both granted reservations", async (context) => {
-  const env = {
-    NEXT_PUBLIC_SUPABASE_URL: "https://supabase.fixture.test",
-    NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY: "synthetic-publishable-key",
-  };
-  for (const [name, value] of Object.entries(env)) {
-    const previous = process.env[name];
-    process.env[name] = value;
-    context.after(() => {
-      if (previous === undefined) delete process.env[name];
-      else process.env[name] = previous;
-    });
-  }
+  useStorageFixture(context);
   const actions = [];
   let reserved = 0;
   context.mock.method(globalThis, "fetch", async (input, options) => {
@@ -83,6 +78,27 @@ test("a failed second direct upload cancels both granted reservations", async (c
     ["reserve", "1.jpg"], ["direct", "1.jpg"], ["finalize", "fixture/1.jpg"],
     ["reserve", "2.jpg"], ["direct", "2.jpg"], ["cancel", "fixture/1.jpg", "fixture/2.jpg"],
   ]);
+});
+
+test("leaving the composer aborts the transfer and cancels its reservation", async (context) => {
+  useStorageFixture(context);
+  const controller = new AbortController();
+  const actions = [];
+  context.mock.method(globalThis, "fetch", async (input, options) => {
+    assert.equal(options.signal.aborted, false);
+    if (new URL(input, "https://app.fixture.test").origin === "https://supabase.fixture.test") {
+      actions.push("transfer");
+      controller.abort();
+      options.signal.throwIfAborted();
+    }
+    actions.push(options.method);
+    if (options.method === "POST") return Response.json({ bucket: "evidence", path: "fixture/1.jpg", token: "signed-1.jpg" });
+    assert.deepEqual(JSON.parse(options.body).paths, ["fixture/1.jpg"]);
+    return Response.json({ cancelled: true });
+  });
+
+  await assert.rejects(prepareRepairEvidence("draft-repair", [attachment("first")], "account-a", controller.signal), { name: "AbortError" });
+  assert.deepEqual(actions, ["POST", "transfer", "DELETE"]);
 });
 
 test("a stale upload tab signals account invalidation on a scope mismatch", async (context) => {

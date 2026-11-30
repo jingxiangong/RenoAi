@@ -46,8 +46,14 @@ begin
     'live', true, '', true, 1, 999999, 1, 3, 999999, 2);
   if v_result->>'state' is distinct from 'account_limit' then raise exception 'Status budget replaced the model cap: %', v_result; end if;
 
+  update public.reno_repair_operations set expires_at = clock_timestamp() + interval '10 seconds'
+    where owner_id = v_owner and request_id = 'extract';
   if public.reno_begin_qwen_dispatch(v_owner, 'extract', 1, 'extract') is distinct from true then
     raise exception 'Fresh reservation could not dispatch';
+  end if;
+  if not exists (select 1 from public.reno_repair_operations where owner_id = v_owner and request_id = 'extract'
+    and state = 'pending' and expires_at > clock_timestamp() + interval '35 seconds') then
+    raise exception 'Provider dispatch did not retain enough time to save its outcome';
   end if;
   if public.reno_begin_qwen_dispatch(v_owner, 'extract', 1, 'extract') is distinct from false then
     raise exception 'Second dispatch was authorized';
@@ -104,6 +110,49 @@ begin
     or (select count(*) from public.reno_qwen_calls where account_id = v_owner and dispatch_started_at is not null) <> 2 then
     raise exception 'Reservation and dispatch counts diverged from expected outcomes';
   end if;
+end;
+$$;
+
+do $$
+declare
+  v_owner text := 'preparation-test-' || gen_random_uuid();
+  v_result jsonb;
+  v_limit constant integer := 10000;
+begin
+  insert into public.reno_properties (owner_id, id, data) values (v_owner, 'home', '{}');
+  insert into public.reno_requests (owner_id, id, data)
+    select v_owner, id, '{"property_id":"home","status":"analysing","analysis_stage":"extract"}'::jsonb
+    from unnest(array['retry', 'spent']) id;
+
+  for attempt in 1..3 loop
+    v_result := public.reno_claim_repair_operation(v_owner, 'retry', 1, 'extract', v_owner,
+      'live', true, '', true, 1, v_limit, 1, 1, v_limit);
+    if v_result->>'state' is distinct from 'claimed' then raise exception 'Safe retry failed: %', v_result; end if;
+    v_result := public.reno_finish_repair_operation(v_owner, 'retry', 1, 'extract', 'failed', null,
+      'pre_dispatch_retryable', 503, 'Failed to prepare the saved photos.', null);
+    if v_result->>'state' is distinct from 'failed' then raise exception 'Could not record safe retry: %', v_result; end if;
+    v_result := public.reno_claim_repair_operation(v_owner, 'retry', 1, 'extract', v_owner,
+      'live', true, '', false, 1, v_limit, 1, 1, v_limit, 30, true);
+    if v_result->>'state' is distinct from 'failed' then raise exception 'Status restarted work: %', v_result; end if;
+  end loop;
+  v_result := public.reno_claim_repair_operation(v_owner, 'retry', 1, 'extract', v_owner,
+    'live', true, '', true, 1, v_limit, 1, 1, v_limit);
+  if v_result->>'state' is distinct from 'failed' then raise exception 'Preparation retry cap bypassed: %', v_result; end if;
+  if (select count(*) from public.reno_qwen_calls where account_id = v_owner and request_id = 'retry') <> 1 then
+    raise exception 'Preparation retry consumed extra reservations';
+  end if;
+
+  v_result := public.reno_claim_repair_operation(v_owner, 'spent', 1, 'extract', v_owner,
+    'live', true, '', true, 2, v_limit, 1, 2, v_limit);
+  if v_result->>'state' is distinct from 'claimed' then raise exception 'Could not reserve spent-dispatch fixture: %', v_result; end if;
+  if public.reno_begin_qwen_dispatch(v_owner, 'spent', 1, 'extract') is distinct from true then
+    raise exception 'Could not authorize spent-dispatch fixture';
+  end if;
+  perform public.reno_finish_repair_operation(v_owner, 'spent', 1, 'extract', 'failed', null,
+    'pre_dispatch_retryable', 503, 'Even a retryable category must not reopen this dispatch.', null);
+  v_result := public.reno_claim_repair_operation(v_owner, 'spent', 1, 'extract', v_owner,
+    'live', true, '', true, 2, v_limit, 1, 2, v_limit);
+  if v_result->>'state' is distinct from 'failed' then raise exception 'Spent dispatch was reclaimed: %', v_result; end if;
 end;
 $$;
 

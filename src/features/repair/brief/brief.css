@@ -1,6 +1,6 @@
-.analysis-review-page { padding: 38px 19px calc(116px + env(safe-area-inset-bottom)); }
-.analysis-more-toggle img { transition: transform .18s ease; }
-.analysis-more-toggle img.open { transform: rotate(180deg); }
+.analysis-review-page { padding: 38px 19px calc(38px + env(safe-area-inset-bottom)); }
+.analysis-more-toggle svg { transition: transform .18s ease; }
+.analysis-more-toggle[aria-expanded="true"] svg { transform: rotate(180deg); }
 .analysis-user-message { display: flex; width: min(260px, 100%); min-height: 67px; align-items: center; gap: 10px; margin: 30px 1px 24px auto; padding: 9px 13px; border-radius: 14px; background: #f1f1f1; }
 .analysis-user-message p { margin: 0; color: #000; font-size: 12px; font-weight: 400; line-height: 14px; letter-spacing: -.12px; overflow-wrap: anywhere; }
 .analysis-brief-card { width: 100%; overflow: hidden; border: 1px solid #ebe6e6; border-radius: 21px; background: #fff; }
@@ -23,7 +23,6 @@
 .analysis-edit-panel label > span { color: #8fa3b8; font-size: 10px; font-weight: 500; letter-spacing: 1px; text-transform: uppercase; }
 .analysis-edit-panel textarea { width: 100%; padding: 10px 11px; border: 1px solid #e2e5e9; border-radius: 10px; outline: 0; color: #1e2939; background: #fff; font-size: 13px; line-height: 18px; resize: vertical; }
 .analysis-edit-panel textarea:focus { border-color: #8fa3b8; box-shadow: 0 0 0 3px rgba(143, 163, 184, .14); }
-.agent-flow-page { padding-bottom: calc(38px + env(safe-area-inset-bottom)); }
 .analysis-card-actions { justify-content: flex-end; margin-top: 0; padding: 0 16px 16px; }
 .analysis-detail-table + .analysis-card-actions { padding-top: 12px; }
 .analysis-card-actions .analysis-edit-button,
@@ -57,6 +56,7 @@
 .clarification-sheet-head { display: flex; flex-shrink: 0; align-items: flex-end; justify-content: space-between; gap: 12px; }
 .clarification-sheet-head p { margin: 0 0 5px; color: #203a5f; font-size: 13px; font-weight: 500; line-height: 17px; }
 .clarification-sheet-head span { color: #8a8f96; font-size: 12px; font-weight: 300; line-height: 15px; }
+.clarification-exit { display: grid; width: 38px; height: 38px; flex: 0 0 38px; place-items: center; border: 1px solid #dfe3e8; border-radius: 12px; color: #203a5f; background: #fff; cursor: pointer; }
 .clarification-progress { display: flex; flex: 1; justify-content: flex-end; gap: 4px; padding-bottom: 5px; }
 .clarification-progress i { width: 24px; max-width: 24px; height: 3px; border-radius: 999px; background: #e1e4e8; }
 .clarification-progress i.active { background: #203a5f; }

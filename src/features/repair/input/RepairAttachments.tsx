@@ -1,7 +1,7 @@
 /* eslint-disable @next/next/no-img-element -- Selected images are local blob previews. */
-import { useEffect, useRef, type RefObject } from "react";
+import { useEffect, useRef, type ReactNode, type RefObject } from "react";
 import { X } from "lucide-react";
-import { SUPPORTED_PHOTO_TYPES, type RepairAttachment } from "./repair-evidence";
+import { SUPPORTED_PHOTO_TYPES, type RepairAttachment } from "../evidence/repair-evidence";
 
 function AttachmentPreview({ file, onRemove, disabled }: {
   file: File;
@@ -34,16 +34,18 @@ function AttachmentPreview({ file, onRemove, disabled }: {
   );
 }
 
-export function RepairAttachments({ attachments, disabled, inputRef, onAdd, onRemove }: {
+export function RepairAttachments({ attachments, disabled, inputRef, onAdd, onRemove, children }: {
   attachments: RepairAttachment[];
   disabled: boolean;
   inputRef: RefObject<HTMLInputElement | null>;
   onAdd: (files: File[]) => void;
   onRemove: (id: string) => void;
+  children?: ReactNode;
 }) {
   return (
     <>
-      {attachments.length > 0 && <div className="composer-photos">
+      {(children || attachments.length > 0) && <div className="composer-photos">
+        {children}
         {attachments.map(({ id, file }) => (
           <AttachmentPreview key={id} file={file} disabled={disabled} onRemove={() => onRemove(id)} />
         ))}

@@ -15,6 +15,8 @@ begin
     'public.reno_requests'::regclass,
     'public.reno_accounts'::regclass,
     'public.reno_evidence_objects'::regclass,
+    'public.reno_evidence_daily_usage'::regclass,
+    'public.reno_account_data_windows'::regclass,
     'public.reno_qwen_calls'::regclass,
     'public.reno_repair_operations'::regclass,
     'public.reno_media_link_windows'::regclass,

@@ -12,7 +12,7 @@ With cloud uploads enabled, add up to two supported photos using the picker or p
 
 ## 2. Review the brief
 
-Answer any follow-up, then check the location, affected item, observed issue and repair goal. Open Edit and change a detail. Cancel returns to the saved content. Reopen Edit, save a correction you want to keep, and select Continue to confirm that version and start final analysis.
+Answer any follow-up, then check the location, affected item, observed issue and repair goal. Open Edit and change a detail. Cancel returns to the saved content. Reopen Edit, save a correction you want to keep, and select **Confirm and generate report** to confirm that version and start final analysis.
 
 ## 3. Open, revisit and print the report
 

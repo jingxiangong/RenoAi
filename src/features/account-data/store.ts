@@ -1,51 +1,11 @@
-import { z } from "zod";
-import { PropertySchema, type Property } from "@/schemas/property.schema";
+import type { Property } from "@/schemas/property.schema";
+import { RecordRevisionSchema, RepairRequestSchema, type RepairRequest, type RepairRequestInput } from "@/schemas/repair-request.schema";
+import { AccountSnapshotAccessError, fetchCloudSnapshot } from "./cloud-snapshot";
 import {
-  RecordIdSchema, RecordRevisionSchema, RepairRequestSchema,
-  type RepairRequest, type RepairRequestInput,
-} from "@/schemas/repair-request.schema";
-
-export type { ClarificationAnswer, RepairRequest } from "@/schemas/repair-request.schema";
-
-export const demoProperty: Property = {
-  id: "property_demo",
-  user_id: "user_local",
-  name: "My Home",
-  home_type: "HDB",
-  address: { postal_code: "570123", address_line: "123 Bishan Street", unit_number: "#10-123" },
-  created_at: new Date().toISOString(),
-};
-
-const VersionedPropertySchema = PropertySchema.extend({ revision: RecordRevisionSchema.default(0) });
-type VersionedProperty = z.output<typeof VersionedPropertySchema>;
-
-const MutationFields = {
-  id: RecordIdSchema,
-  baseRevision: RecordRevisionSchema,
-  mutationId: z.uuid(),
-  attempted: z.boolean(),
-  error: z.string().optional(),
-  removedElsewhere: z.boolean().optional(),
-};
-const PendingMutationSchema = z.discriminatedUnion("kind", [
-  z.object({ ...MutationFields, kind: z.literal("property"), data: VersionedPropertySchema.optional() }),
-  z.object({ ...MutationFields, kind: z.literal("request"), data: RepairRequestSchema.optional() }),
-]);
-type PendingMutation = z.output<typeof PendingMutationSchema>;
-type RecordKind = PendingMutation["kind"];
-
-const TombstoneSchema = z.object({
-  kind: z.enum(["property", "request"]), id: RecordIdSchema, revision: RecordRevisionSchema,
-});
-
-type DiskState = {
-  version: 1;
-  properties: VersionedProperty[];
-  requests: RepairRequest[];
-  pending: PendingMutation[];
-  removed: z.output<typeof TombstoneSchema>[];
-  cloudBacked?: boolean;
-};
+  PendingMutationSchema, TombstoneSchema, VersionedPropertySchema,
+  mutationIdentity, parseList, reconcile, sameRecord, sameRecordVersions, upsert,
+  type DiskState, type PendingMutation, type RecordKind, type VersionedProperty,
+} from "./records";
 
 export type SyncState = {
   mode: "loading" | "local" | "cloud" | "unavailable";
@@ -56,64 +16,22 @@ export type SyncState = {
   staleAccount: boolean;
 };
 
-const CloudSnapshotSchema = z.discriminatedUnion("mode", [
-  z.object({ mode: z.literal("local") }),
-  z.object({
-    mode: z.literal("cloud"),
-    complete: z.boolean(),
-    skipped: z.number().int().nonnegative(),
-    properties: z.array(z.unknown()),
-    requests: z.array(z.unknown()),
-  }),
-]);
-
 const ACCOUNT_API_TIMEOUT_MS = 15_000;
 const ACCOUNT_REFRESH_INTERVAL_MS = 30_000;
+const OUTBOX_CONCURRENCY = 4;
 const REMOVED_RECORD_MESSAGE = "This record was deleted. Pending changes were kept on this device.";
-
-const mutationIdentity = (change: { kind: RecordKind; id: string }) => `${change.kind}:${change.id}`;
-
-function parseList<Schema extends z.ZodType>(schema: Schema, value: unknown): z.output<Schema>[] {
-  if (!Array.isArray(value)) return [];
-  return value.flatMap((item) => {
-    const parsed = schema.safeParse(item);
-    return parsed.success ? [parsed.data] : [];
-  });
-}
-
-function upsert<T extends { id: string }>(records: T[], record: T) {
-  return [record, ...records.filter((item) => item.id !== record.id)];
-}
-
-function reconcile<T extends { id: string; revision: number }>(
-  before: T[], current: T[], incoming: T[], complete: boolean,
-) {
-  const known = new Map(current.map((item) => [item.id, item]));
-  const incomingIds = new Set(incoming.map(({ id }) => id));
-  const beforeRevisions = new Map(before.map(({ id, revision }) => [id, revision]));
-  const retained = current.filter((item) => {
-    if (incomingIds.has(item.id)) return false;
-    return !complete || item.revision > (beforeRevisions.get(item.id) ?? -1);
-  });
-  return [...incoming.map((item) => {
-    const previous = known.get(item.id);
-    return previous && previous.revision > item.revision ? previous : item;
-  }), ...retained];
-}
-
-function sameRecord(first: RepairRequest | VersionedProperty, second: RepairRequest | VersionedProperty) {
-  return JSON.stringify(first) === JSON.stringify(second);
-}
 
 export function createLocalStore(scope: string | null, verifiedLegacyScope?: string | null) {
   const prefix = `renoai.account.${scope}`;
   const diskKey = `${prefix}.v1`;
   const selectedPropertyKey = `${prefix}.selected-property`;
   const writes = new Map<string, Promise<void>>();
+  let outboxFlush: Promise<void> | undefined;
   let cloudSync: Promise<void> | undefined;
   let sessionCheck: Promise<void> | undefined;
   let sessionCheckQueued = false;
   let lastCloudCheck = 0;
+  let memoryRecords: Pick<DiskState, "properties" | "requests"> | undefined;
   let mode: SyncState["mode"] = scope ? "loading" : "unavailable";
   let error: string | null = null;
   let skipped = 0;
@@ -133,13 +51,18 @@ export function createLocalStore(scope: string | null, verifiedLegacyScope?: str
     const value = read(diskKey);
     if (value && typeof value === "object" && "version" in value && value.version === 1) {
       const disk = value as Record<string, unknown>;
+      const memory = disk.cachedRecordsInMemory === true ? memoryRecords : undefined;
+      const completeCachePresent = disk.cachedRecordsInMemory !== true || Boolean(memory);
       return {
         version: 1,
-        properties: parseList(VersionedPropertySchema, disk.properties),
-        requests: parseList(RepairRequestSchema, disk.requests),
+        properties: memory?.properties ?? parseList(VersionedPropertySchema, disk.properties),
+        requests: memory?.requests ?? parseList(RepairRequestSchema, disk.requests),
         pending: parseList(PendingMutationSchema, disk.pending),
         removed: parseList(TombstoneSchema, disk.removed),
         cloudBacked: disk.cloudBacked === true,
+        snapshotTag: completeCachePresent && typeof disk.snapshotTag === "string" && /^"[A-Za-z0-9-]{1,80}"$/.test(disk.snapshotTag)
+          ? disk.snapshotTag
+          : undefined,
       };
     }
     return {
@@ -158,25 +81,43 @@ export function createLocalStore(scope: string | null, verifiedLegacyScope?: str
   function markAccountChanged() {
     invalidScope = true;
     loginEpoch++;
+    memoryRecords = undefined;
     mode = "unavailable";
     error = "Your signed-in account changed. Reload this page to continue.";
     notify();
   }
 
-  function write(key: string, value: unknown) {
+  function saveToStorage(key: string, value: unknown) {
     if (!scope || invalidScope) return false;
     try {
       localStorage.setItem(key, JSON.stringify(value));
       return true;
     } catch {
-      error = "Could not save changes on this device. Free some browser storage and try again.";
-      notify();
       return false;
     }
   }
 
+  function write(key: string, value: unknown) {
+    if (saveToStorage(key, value)) return true;
+    error = "Could not save changes on this device. Free some browser storage and try again.";
+    notify();
+    return false;
+  }
+
   function persist(state: DiskState) {
-    if (!write(diskKey, state)) return false;
+    if (saveToStorage(diskKey, state)) {
+      memoryRecords = undefined;
+    } else if (state.cloudBacked && saveToStorage(diskKey, {
+      ...state, properties: [], requests: [], cachedRecordsInMemory: true,
+    })) {
+      // A large cloud history can exceed the disk quota. Keep it visible while
+      // persisting pending edits and tombstones for the next visit.
+      memoryRecords = { properties: state.properties, requests: state.requests };
+    } else {
+      error = "Could not save changes on this device. Free some browser storage and try again.";
+      notify();
+      return false;
+    }
     notify();
     return true;
   }
@@ -186,6 +127,9 @@ export function createLocalStore(scope: string | null, verifiedLegacyScope?: str
     if (invalidScope) return { properties: [], requests: [] };
     const properties = new Map(state.properties.map((record) => [record.id, record]));
     const requests = new Map(state.requests.map((record) => [record.id, record]));
+    for (const { kind, id } of state.removed) {
+      (kind === "property" ? properties : requests).delete(id);
+    }
     for (const change of state.pending) {
       if (change.kind === "property") {
         if (change.data && !change.removedElsewhere) properties.set(change.id, change.data);
@@ -215,6 +159,13 @@ export function createLocalStore(scope: string | null, verifiedLegacyScope?: str
     };
   }
 
+  function discardRejectedCreation(state: DiskState, key: string) {
+    const first = state.pending.find((item) => mutationIdentity(item) === key);
+    if (!first?.newRecordRejected) return false;
+    state.pending = state.pending.filter((item) => mutationIdentity(item) !== key);
+    return true;
+  }
+
   function enqueue(change: PendingMutation) {
     if (!scope || invalidScope) return false;
     const state = readState();
@@ -233,6 +184,7 @@ export function createLocalStore(scope: string | null, verifiedLegacyScope?: str
       return persist(state);
     }
     const key = mutationIdentity(change);
+    if (!change.data && discardRejectedCreation(state, key)) return persist(state);
     state.pending = state.pending.filter((previous) => previous.attempted || mutationIdentity(previous) !== key);
     state.pending.push(change);
     if (!persist(state)) return false;
@@ -288,7 +240,14 @@ export function createLocalStore(scope: string | null, verifiedLegacyScope?: str
       error = message;
     } else {
       current.error = message;
+      if (current.data && current.baseRevision === 0 && (status === "active_limit" || status === "record_limit")) {
+        current.newRecordRejected = true;
+        const key = mutationIdentity(current);
+        const last = state.pending.findLast((item) => mutationIdentity(item) === key);
+        if (!last?.data) discardRejectedCreation(state, key);
+      }
       if (status === "deleted") {
+        state.snapshotTag = undefined;
         keepRemovedRecord(state, { kind: current.kind, id: current.id, revision: current.baseRevision });
         if (current.kind === "request") state.requests = state.requests.filter(({ id }) => id !== current.id);
         else state.properties = state.properties.filter(({ id }) => id !== current.id);
@@ -301,6 +260,7 @@ export function createLocalStore(scope: string | null, verifiedLegacyScope?: str
     const state = readState();
     const index = state.pending.findIndex(({ mutationId }) => mutationId === operation.mutationId);
     if (index < 0 || state.pending[index].removedElsewhere) return;
+    state.snapshotTag = undefined;
     const key = mutationIdentity(operation);
     const next = state.pending.slice(index + 1).find((item) => mutationIdentity(item) === key);
     if (operation.kind === "property") {
@@ -333,6 +293,7 @@ export function createLocalStore(scope: string | null, verifiedLegacyScope?: str
     const current = state.pending.find((item) => item.mutationId === operation.mutationId);
     if (!current || invalidScope) return false;
     current.attempted = true;
+    current.newRecordRejected = undefined;
     if (!persist(state)) return false;
 
     const { kind, id, baseRevision, mutationId, data } = current;
@@ -385,7 +346,14 @@ export function createLocalStore(scope: string | null, verifiedLegacyScope?: str
   }
 
   function flushAll() {
-    return Promise.all([...new Set(readState().pending.map(mutationIdentity))].map(flush));
+    if (outboxFlush) return outboxFlush;
+    const keys = [...new Set(readState().pending.map(mutationIdentity))];
+    outboxFlush = (async () => {
+      for (let start = 0; start < keys.length && !invalidScope; start += OUTBOX_CONCURRENCY) {
+        await Promise.all(keys.slice(start, start + OUTBOX_CONCURRENCY).map(flush));
+      }
+    })().finally(() => { outboxFlush = undefined; });
+    return outboxFlush;
   }
 
   function recordMissingFromSnapshot(
@@ -403,24 +371,21 @@ export function createLocalStore(scope: string | null, verifiedLegacyScope?: str
     if (!scope || (!reload && (mode === "cloud" || mode === "local"))) return Promise.resolve();
     const before = readState();
     const startingEpoch = loginEpoch;
-    cloudSync = fetch("/api/data", {
-      headers: { "x-reno-cache-scope": scope },
-      cache: "no-store",
-      signal: AbortSignal.timeout(ACCOUNT_API_TIMEOUT_MS),
-    })
-      .then(async (response) => {
+    const knownTag = before.cloudBacked ? before.snapshotTag : undefined;
+    cloudSync = fetchCloudSnapshot(scope, knownTag, AbortSignal.timeout(ACCOUNT_API_TIMEOUT_MS))
+      .then((result) => {
         if (loginEpoch !== startingEpoch) return;
-        if (!response.ok) {
-          const body = await response.json().catch(() => null);
-          if (response.status === 401 || response.status === 409) {
-            markAccountChanged();
-            return;
-          }
-          throw new Error(body?.error ?? "Unable to load saved records. Try again.");
+        if (result.result === "unchanged") {
+          mode = "cloud";
+          error = null;
+          lastCloudCheck = Date.now();
+          notify();
+          void flushAll();
+          return;
         }
-        const snapshot = CloudSnapshotSchema.parse(await response.json());
-        if (loginEpoch !== startingEpoch) return;
+        const { snapshot } = result;
         const state = readState();
+        state.snapshotTag = undefined;
         invalidScope = false;
         error = null;
         if (snapshot.mode === "local" && state.cloudBacked) throw new Error("Private cloud data is disabled. Pending changes were kept on this device.");
@@ -434,13 +399,19 @@ export function createLocalStore(scope: string | null, verifiedLegacyScope?: str
           skipped = snapshot.skipped + snapshot.properties.length + snapshot.requests.length - propertyList.length - requestList.length;
           const complete = snapshot.complete && skipped === 0;
           state.properties = reconcile(before.properties, state.properties, propertyList, complete)
-            .filter(({ id }) => !deleted.has(`property:${id}`));
+            .filter(({ id }) => !deleted.has(`property:${id}`))
+            .sort((a, b) => b.created_at.localeCompare(a.created_at));
           state.requests = reconcile(before.requests, state.requests, requestList, complete)
-            .filter(({ id }) => !deleted.has(`request:${id}`));
+            .filter(({ id }) => !deleted.has(`request:${id}`))
+            .sort((a, b) => b.created_at.localeCompare(a.created_at));
           if (!snapshot.complete) error = "Some saved records could not be loaded. Try again.";
           if (complete && before.cloudBacked) {
             recordMissingFromSnapshot(state, before, "property", state.properties);
             recordMissingFromSnapshot(state, before, "request", state.requests);
+          }
+          if (complete && "tag" in result &&
+              sameRecordVersions(state.properties, propertyList) && sameRecordVersions(state.requests, requestList)) {
+            state.snapshotTag = result.tag;
           }
         } else {
           settleLocally(state);
@@ -450,6 +421,11 @@ export function createLocalStore(scope: string | null, verifiedLegacyScope?: str
         if (mode === "cloud") void flushAll();
       })
       .catch((reason: unknown) => {
+        if (loginEpoch !== startingEpoch) return;
+        if (reason instanceof AccountSnapshotAccessError) {
+          markAccountChanged();
+          return;
+        }
         mode = "unavailable";
         error = reason instanceof Error ? reason.message : "Unable to load saved records. Try again.";
         notify();
@@ -487,10 +463,10 @@ export function createLocalStore(scope: string | null, verifiedLegacyScope?: str
     return sessionCheck;
   }
 
-  function selectedProperty() {
+  function selectedProperty(): VersionedProperty | undefined {
     const available = properties();
     const selected = read(selectedPropertyKey);
-    return available.find(({ id }) => id === selected) ?? available[0] ?? demoProperty;
+    return available.find(({ id }) => id === selected) ?? available[0];
   }
 
   function queue(kind: "property", id: string, baseRevision: number, data?: VersionedProperty): boolean;
@@ -586,6 +562,7 @@ export function createLocalStore(scope: string | null, verifiedLegacyScope?: str
       if (!current || record.property_id !== current.property_id || record.revision < current.revision ||
           state.pending.some((item) => item.kind === "request" && item.id === record.id)) return false;
       if (record.revision === current.revision) return sameRecord(current, record);
+      state.snapshotTag = undefined;
       state.requests = upsert(state.requests, record);
       return persist(state);
     },

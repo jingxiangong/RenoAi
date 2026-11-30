@@ -1,5 +1,5 @@
 {
-  "version": "sg-beta-2026-11-29.2",
+  "version": "sg-beta-2026-11-30.1",
   "rows": [
     {
       "job_code": "DOOR_ALIGNMENT",
@@ -43,8 +43,29 @@
         "planing",
         "termite",
         "broken hinge",
+        "broken hinges",
         "cracked hinge",
+        "cracked hinges",
+        "damaged hinge",
+        "damaged hinges",
+        "hinge broken",
+        "hinge cracked",
+        "hinge is broken",
+        "hinge is cracked",
+        "hinge is damaged",
+        "hinges are broken",
+        "hinges are cracked",
+        "hinges are damaged",
+        "hinge needs replacing",
+        "hinge needs replacement",
+        "needs a new hinge",
+        "cracked door",
+        "door is cracked",
+        "door is split",
         "frame damage",
+        "frame is damaged",
+        "frame is cracked",
+        "cracked frame",
         "plane",
         "trim",
         "rebuild frame",
@@ -91,7 +112,7 @@
           "https://www.homeysg.com/services/door-repair-singapore/",
           "https://rkec.sg/guides/hdb-door-repair-replacement-cost/"
         ],
-        "checked_on": "2026-11-29",
+        "checked_on": "2026-11-30",
         "scope": "Align one existing standard hinged HDB bedroom door using the existing hinges. Parts, planing, and frame repair are excluded. Price is indicative and based on published provider ranges."
       },
       "recommendation_terms": [
