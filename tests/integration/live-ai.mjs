@@ -146,9 +146,9 @@ async function transferPhoto({ bucket, path, token }, bytes) {
   assert.ifError(upload.error);
 }
 
-async function uploadPhotos(origin, identity, draft) {
+async function uploadPhotos(origin, identity, draft, backgrounds = ["#3a5d72", "#743e5e"]) {
   const photos = [];
-  for (const background of ["#3a5d72", "#743e5e"]) {
+  for (const background of backgrounds) {
     const bytes = await sharp({ create: { width: 1600, height: 1000, channels: 3, background } }).png().toBuffer();
     const reservation = await api(origin, identity, "uploads", { requestId: draft.id, contentType: "image/png", size: bytes.length });
     assert.equal(reservation.status, 200, JSON.stringify(reservation.body));
@@ -239,10 +239,14 @@ test("Next and Supabase enforce live operation reuse and fail closed before call
   assert.equal((await api(app, first, "problem-brief", operation)).status, 202);
   assert.equal((await api(app, first, "problem-brief", otherOperation)).status, 429);
   assert.equal(calls.length, 1);
-  calls[0].complete();
+  const knownBrief = problemEnvelope();
+  knownBrief.problem_brief.duration = "Unknown";
+  calls[0].complete(knownBrief);
   const extraction = await extracting;
   assert.equal(extraction.status, 200, JSON.stringify(extraction.body));
   assert.equal(extraction.body.request.analysis_stage, "review");
+  assert.equal(extraction.body.request.analysis.problem_brief.duration, "Unknown");
+  assert.deepEqual(extraction.body.request.analysis.missing_questions, []);
   assert.equal(extraction.body.request.property_id, home);
   assert.deepEqual(extraction.body.request.evidence.photos.map(({ storage_path }) => storage_path), photos.map(({ storage_path }) => storage_path));
   assert.equal((await api(app, first, "problem-brief", operation)).status, 200);
@@ -367,7 +371,7 @@ test("Next and Supabase enforce live operation reuse and fail closed before call
   assert.equal(calls.length, 5);
   assert.ok(!authenticationLog.join("").includes(expired.email), "Auth logs must exclude expired session claims");
 
-  await t.test("the provider can clarify a text repair even when the category hint conflicts", async (t) => {
+  await t.test("provider questions take priority over a contradictory completeness flag", async (t) => {
     const preview = await startApp(t, providerURL, {
       QWEN_ACCOUNT_DAILY_LIMIT: "6", QWEN_BETA_CALL_LIMIT: "50", RENO_UPLOADS_PAUSED: "true",
     });
@@ -385,10 +389,11 @@ test("Next and Supabase enforce live operation reuse and fail closed before call
       ...problemEnvelope().problem_brief, location: "Unknown", affected_item: "Table",
       observed_problem: "table broke", customer_goal: "Unknown", dynamic_details: { selected_issue_type: "Water" },
     };
-    calls[5].complete({ problem_brief: brief, is_complete: false, missing_questions: [question] });
+    calls[5].complete({ problem_brief: brief, is_complete: true, missing_questions: [question] });
     const extracted = await extracting;
     assert.equal(extracted.status, 200, JSON.stringify(extracted.body));
     assert.equal(extracted.body.request.analysis_stage, "clarify");
+    assert.equal(extracted.body.request.analysis.is_complete, false);
     assert.deepEqual(extracted.body.request.analysis.missing_questions, [question]);
 
     const answers = [{ question, answer: "A kitchen table leg joint came loose. I want to repair it." }];
@@ -416,5 +421,53 @@ test("Next and Supabase enforce live operation reuse and fail closed before call
     assert.equal(analysed.body.request.project.source, "live");
     assert.equal(analysed.body.request.project.problem.affected_item, "Table");
     assert.equal(analysed.body.request.project.repair.recommended_work, work);
+  });
+
+  await t.test("a photo does not replace a needed clarification about the homeowner's goal", async (t) => {
+    const app = await startApp(t, providerURL);
+    const user = await account();
+    const home = await createHome(app, user);
+    const draft = await save(app, user, "request", {
+      ...newRepair(home), status: "draft", description: "The door is broken.", category_hint: "Door / Cabinet",
+    });
+    const photos = await uploadPhotos(app, user, draft, ["#3a5d72"]);
+    const door = await save(app, user, "request", { ...draft, status: "analysing", evidence: { photos, videos: [] } }, draft.revision);
+    const brief = {
+      ...problemEnvelope().problem_brief,
+      affected_item: "Wooden door", observed_problem: "Part of the lower door panel is detached", customer_goal: "Unknown",
+    };
+    const operation = { request_id: door.id, revision: door.revision };
+    const extracting = api(app, user, "problem-brief", operation);
+    await waitForCalls(calls, 9);
+    const [text, photo] = calls[8].input;
+    assert.equal(JSON.parse(text.text).description, draft.description);
+    assert.equal(photo.type, "image_url");
+    calls[8].complete({ problem_brief: brief, is_complete: true, missing_questions: [] });
+
+    const extracted = await extracting;
+    assert.equal(extracted.status, 200, JSON.stringify(extracted.body));
+    const { request } = extracted.body;
+    assert.equal(request.analysis_stage, "clarify");
+    assert.equal(request.analysis.is_complete, false);
+    assert.equal(request.analysis.problem_brief.customer_goal, "Unknown");
+    assert.equal(request.analysis.missing_questions.length, 1);
+    const [question] = request.analysis.missing_questions;
+    assert.match(question, /\brepair\b.*\breplace\b.*\badvice\b/i);
+    const replayed = await api(app, user, "problem-brief", operation);
+    assert.equal(replayed.status, 200, JSON.stringify(replayed.body));
+    assert.deepEqual(replayed.body.request.analysis.missing_questions, [question]);
+    assert.equal(calls.length, 9);
+
+    const answers = [{ question, answer: "I don't know yet and would like an assessment." }];
+    const clarifying = api(app, user, "clarify", { request_id: door.id, revision: request.revision, answers });
+    await waitForCalls(calls, 10);
+    assert.deepEqual(JSON.parse(calls[9].input).clarification_history, answers);
+    calls[9].complete({ problem_brief: brief, is_complete: false, missing_questions: [question] });
+    const clarified = await clarifying;
+    assert.equal(clarified.status, 200, JSON.stringify(clarified.body));
+    assert.equal(clarified.body.request.analysis_stage, "review");
+    assert.deepEqual(clarified.body.request.analysis.missing_questions, []);
+    assert.equal(clarified.body.request.analysis.problem_brief.observed_problem, brief.observed_problem);
+    assert.equal(calls.length, 10);
   });
 });

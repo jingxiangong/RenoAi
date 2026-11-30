@@ -78,9 +78,9 @@ test("live extraction accepts explicit unknowns but rejects blank factual fields
       ...output, problem_brief: { ...problem_brief, [field]: "  " },
     }).success, false, field);
   }
-  assert.equal(LiveProblemAnalysisSchema.safeParse({
+  assert.deepEqual(LiveProblemAnalysisSchema.parse({
     ...output, is_complete: true, missing_questions: ["When did this start?"],
-  }).success, false);
+  }).missing_questions, ["When did this start?"]);
 });
 
 test("saved safety guidance is distinguishable from Demo, model and legacy results", () => {

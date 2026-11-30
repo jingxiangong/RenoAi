@@ -37,8 +37,6 @@ export const LiveProblemAnalysisSchema = ProblemAnalysisSchema.extend({
     observed_problem: z.string().trim().min(1).max(MAX_BRIEF_PROBLEM_LENGTH),
     customer_goal: liveBriefField,
   }),
-}).refine((analysis) => !analysis.is_complete || analysis.missing_questions.length === 0, {
-  message: "A complete brief cannot have open questions.",
 });
 
 export type ProblemBrief = z.infer<typeof ProblemBriefSchema>;

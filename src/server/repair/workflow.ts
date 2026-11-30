@@ -1,7 +1,7 @@
 import "server-only";
 
 import { createHash } from "node:crypto";
-import { LiveProblemAnalysisSchema, type ProblemBrief } from "@/schemas/problem-brief.schema";
+import { LiveProblemAnalysisSchema, type ProblemAnalysis, type ProblemBrief } from "@/schemas/problem-brief.schema";
 import type { ProjectBrief } from "@/schemas/project-brief.schema";
 import { RepairRequestSchema, type RepairRequest } from "@/schemas/repair-request.schema";
 import { LiveRepairResultSchema } from "@/schemas/repair-result.schema";
@@ -37,6 +37,17 @@ function briefForProvider({ request_id, property_id, ...problem }: ProblemBrief)
   return problem;
 }
 
+function liveFollowUpQuestions({ problem_brief: brief, is_complete, missing_questions }: ProblemAnalysis) {
+  // Keep the model's questions even if its completeness flag disagrees.
+  if (missing_questions.length) return missing_questions;
+  const unknown = (value: string) => value.toLowerCase() === "unknown";
+  if (unknown(brief.affected_item)) return ["Which item needs attention?"];
+  if (unknown(brief.observed_problem)) return ["What happened, and what is the item doing now?"];
+  if (unknown(brief.customer_goal)) return ["What would you like to do next: repair it, replace it, or get advice?"];
+  if (unknown(brief.location)) return ["Where in the home is the issue?"];
+  return is_complete ? [] : ["What else should we know before deciding what work is needed?"];
+}
+
 async function createProblemAnalysis(
   input: ProblemAnalysisInput,
   mode: AnalysisMode,
@@ -66,10 +77,11 @@ async function createProblemAnalysis(
     property_id: input.property.id,
     property: input.property.home_type,
   };
-  if (stage === "clarify" || analysis.is_complete || !analysis.missing_questions.length) {
+  if (stage === "clarify") {
     return { problem_brief, is_complete: true, missing_questions: [] };
   }
-  return { ...analysis, problem_brief };
+  const missing_questions = mode.source === "live" ? liveFollowUpQuestions(analysis) : analysis.missing_questions;
+  return { problem_brief, is_complete: missing_questions.length === 0, missing_questions };
 }
 
 async function makeProject({
