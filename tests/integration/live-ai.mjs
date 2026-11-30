@@ -173,17 +173,21 @@ test("Next and Supabase enforce live operation reuse and fail closed before call
       const chunks = [];
       for await (const chunk of request) chunks.push(chunk);
       const payload = JSON.parse(Buffer.concat(chunks).toString());
-      const entry = { model: payload.model, thinking: payload.enable_thinking, input: payload.messages.at(-1).content, complete: null };
+      const defaultResult = payload.model === "repair-fixture" ? project : problemEnvelope();
+      const entry = {
+        model: payload.model, thinking: payload.enable_thinking, system: payload.messages[0].content,
+        input: payload.messages.at(-1).content, complete: null,
+      };
       const resume = new Promise((resolve) => {
-        entry.complete = () => resolve(true);
-        response.once("close", () => resolve(false));
+        entry.complete = (result = defaultResult) => resolve(result);
+        response.once("close", () => resolve(undefined));
       });
       calls.push(entry);
-      if (!await resume) {
+      const result = await resume;
+      if (!result) {
         response.destroy();
         return;
       }
-      const result = payload.model === "repair-fixture" ? project : problemEnvelope();
       response.writeHead(200, { "content-type": "application/json" });
       response.end(JSON.stringify({
         choices: [{ message: { content: JSON.stringify(result) }, finish_reason: "stop" }],
@@ -362,4 +366,55 @@ test("Next and Supabase enforce live operation reuse and fail closed before call
   assert.match(overBudget.body.error, /total Beta AI allowance/);
   assert.equal(calls.length, 5);
   assert.ok(!authenticationLog.join("").includes(expired.email), "Auth logs must exclude expired session claims");
+
+  await t.test("the provider can clarify a text repair even when the category hint conflicts", async (t) => {
+    const preview = await startApp(t, providerURL, {
+      QWEN_ACCOUNT_DAILY_LIMIT: "6", QWEN_BETA_CALL_LIMIT: "50", RENO_UPLOADS_PAUSED: "true",
+    });
+    const user = await account();
+    const home = await createHome(preview, user);
+    const table = await save(preview, user, "request", { ...newRepair(home), description: "table broke", category_hint: "Water" });
+    const question = "Which part of the table broke, and what is it doing now?";
+    const extracting = api(preview, user, "problem-brief", { request_id: table.id, revision: table.revision });
+    await waitForCalls(calls, 6);
+    assert.match(calls[5].system, /hint conflicts with the reported item or symptoms, prioritize the concrete evidence/);
+    const input = JSON.parse(calls[5].input);
+    assert.equal(input.description, "table broke");
+    assert.equal(input.selected_issue_type, "Water");
+    const brief = {
+      ...problemEnvelope().problem_brief, location: "Unknown", affected_item: "Table",
+      observed_problem: "table broke", customer_goal: "Unknown", dynamic_details: { selected_issue_type: "Water" },
+    };
+    calls[5].complete({ problem_brief: brief, is_complete: false, missing_questions: [question] });
+    const extracted = await extracting;
+    assert.equal(extracted.status, 200, JSON.stringify(extracted.body));
+    assert.equal(extracted.body.request.analysis_stage, "clarify");
+    assert.deepEqual(extracted.body.request.analysis.missing_questions, [question]);
+
+    const answers = [{ question, answer: "A kitchen table leg joint came loose. I want to repair it." }];
+    const clarifying = api(preview, user, "clarify", { request_id: table.id, revision: extracted.body.request.revision, answers });
+    await waitForCalls(calls, 7);
+    const clarification = JSON.parse(calls[6].input);
+    assert.deepEqual(clarification.clarification_history, answers);
+    assert.equal(clarification.existing_problem_brief.affected_item, "Table");
+    const updatedBrief = { ...brief, location: "Kitchen", observed_problem: "A table leg joint came loose", customer_goal: "Repair the existing table" };
+    calls[6].complete({ problem_brief: updatedBrief, is_complete: true, missing_questions: [] });
+    const clarified = await clarifying;
+    assert.equal(clarified.status, 200, JSON.stringify(clarified.body));
+    assert.equal(clarified.body.request.analysis_stage, "review");
+    const confirmed = await api(preview, user, "confirm", { request_id: table.id, revision: clarified.body.request.revision });
+    assert.equal(confirmed.status, 200, JSON.stringify(confirmed.body));
+
+    const analysing = api(preview, user, "analyse", { request_id: table.id, revision: confirmed.body.request.revision });
+    await waitForCalls(calls, 8);
+    assert.match(calls[7].system, /The confirmed facts take priority over that hint/);
+    assert.equal(JSON.parse(calls[7].input).customer_goal, updatedBrief.customer_goal);
+    const work = "Inspect the loosened joint and secure it before using the table again.";
+    calls[7].complete({ ...project, likely_issue: "Loose table leg joint", recommended_work: work });
+    const analysed = await analysing;
+    assert.equal(analysed.status, 200, JSON.stringify(analysed.body));
+    assert.equal(analysed.body.request.project.source, "live");
+    assert.equal(analysed.body.request.project.problem.affected_item, "Table");
+    assert.equal(analysed.body.request.project.repair.recommended_work, work);
+  });
 });
