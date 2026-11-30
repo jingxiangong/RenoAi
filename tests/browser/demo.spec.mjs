@@ -41,6 +41,29 @@ test("an expired session cannot use a private API or revisit account pages", asy
   await expect(page).toHaveURL(/\/login\?callbackUrl=/);
 });
 
+test("home area guidance stays readable in a narrow viewport", async ({ context, page, baseURL }) => {
+  await page.setViewportSize({ width: 320, height: 420 });
+  await signInLocally(context, baseURL, "onboarding-width-fixture");
+  await page.goto("/onboarding");
+  await page.getByRole("button", { name: "Continue" }).click();
+
+  const hint = page.getByText(/neighborhood or town/);
+  await expect(hint).toBeVisible();
+  const textFits = await hint.evaluate((element) => {
+    const bounds = element.getBoundingClientRect();
+    const range = document.createRange();
+    range.selectNodeContents(element);
+    return Array.from(range.getClientRects()).every((line) => line.right <= bounds.right + 1);
+  });
+  expect(textFits).toBe(true);
+
+  const area = page.getByRole("textbox", { name: "Home area" });
+  await expect(area).toHaveAccessibleDescription(/neighborhood or town/);
+  await area.fill("Tampines");
+  await page.getByRole("button", { name: "Get Started" }).click();
+  await expect(page.getByRole("heading", { name: "What needs fixing?" })).toBeVisible();
+});
+
 test("short-screen Demo keeps the confirmed brief, original home and account boundary", async ({ context, page, baseURL }) => {
   await signInLocally(context, baseURL, "test-a");
   await addHome(page, "HDB", "Tampines fixture");

@@ -111,6 +111,7 @@ export function OnboardingForm({ isAddingProperty = false }: { isAddingProperty?
                   <Image src="/onboarding/location.svg" alt="" width={18} height={20} />
                   <input
                     aria-label="Home area"
+                    aria-describedby="home-area-hint"
                     placeholder="Enter your area, e.g. Tampines"
                     maxLength={300}
                     value={area}
@@ -118,7 +119,7 @@ export function OnboardingForm({ isAddingProperty = false }: { isAddingProperty?
                     required
                   />
                 </label>
-                <p>Enter a neighborhood or town. Leave out unit numbers and full street addresses.</p>
+                <p id="home-area-hint">Enter your neighborhood or town only.</p>
                 {error && <p role="alert">{error}</p>}
               </div>
             </div>

@@ -145,24 +145,21 @@
   min-height: 0;
   flex: 1;
   flex-direction: column;
+  gap: 24px;
   margin-top: 40px;
 }
 .onboarding-area-content { display: flex; flex-direction: column; gap: 32px; }
 .onboarding-area-content h1 {
-  width: 100%;
-  height: 62px;
   color: #1a1a1a;
   font-family: var(--font-sf-display);
   font-size: 30px;
   font-weight: 400;
   line-height: 31px;
   letter-spacing: 0;
-  white-space: nowrap;
 }
-.onboarding-area-field { width: 100%; height: 82.667px; }
 .onboarding-area-field label {
   display: flex;
-  width: calc(100% - 8px);
+  width: 100%;
   min-height: 50.667px;
   align-items: center;
   gap: 12px;
@@ -194,7 +191,6 @@
   font-size: 14px;
   font-weight: 300;
   line-height: 20px;
-  white-space: nowrap;
 }
 .onboarding-area .onboarding-continue {
   margin-top: auto;
