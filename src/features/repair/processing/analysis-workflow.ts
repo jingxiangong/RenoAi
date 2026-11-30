@@ -59,7 +59,7 @@ async function waitForOperation<T>(
     }
   } catch (error) {
     if (timeout.aborted && !signal?.aborted) {
-      throw new Error("Stopped waiting for this analysis. Resume from your saved repair to check for a result.");
+      throw new Error("Analysis is taking longer than expected. Resume from your saved repair to check for a result.");
     }
     throw error;
   }

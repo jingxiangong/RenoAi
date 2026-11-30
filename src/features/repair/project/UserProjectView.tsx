@@ -3,7 +3,6 @@
 import type { ProjectBrief } from "@/schemas/project-brief.schema";
 import Link from "next/link";
 import {
-  BadgeCheck,
   BookmarkCheck,
   CheckCircle2,
   CircleAlert,
@@ -31,16 +30,16 @@ export function UserProjectView({ project, description, category, propertyName }
   const pricing = project.pricing;
   const price = priceDisplay(pricing, project.source);
   const photos = project.evidence.photos;
+  const duration = project.problem.duration?.trim();
   const observations = [
     project.problem.observed_problem,
-    project.problem.duration ? `Present for ${project.problem.duration}` : undefined,
+    duration && duration.toLowerCase() !== "unknown" ? `Present for ${duration}` : undefined,
     project.problem.condition,
   ].filter(Boolean);
   return (
     <article className="request-brief">
       <section className="brief-hero">
         <div className="brief-overview">
-          <div className="brief-ready"><BadgeCheck size={16} /> Brief ready</div>
           <h1>{humanise(project.problem.affected_item)}</h1>
           <p className="brief-location"><MapPin size={13} />{propertyName || "Home unavailable"} · {project.problem.property} · {project.problem.location}</p>
         </div>

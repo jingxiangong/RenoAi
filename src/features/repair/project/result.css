@@ -7,7 +7,6 @@
 .request-brief { max-width: 370px; margin: 0 auto; color: #111; font-family: Inter, "DM Sans", sans-serif; }
 .brief-hero { display: flex; align-items: flex-start; gap: 12px; padding: 0 6px 16px; }
 .brief-overview { min-width: 0; flex: 1; }
-.brief-ready { display: flex; align-items: center; gap: 5px; margin: 2px 0 8px; color: #22c55e; font-size: 12px; font-weight: 500; }
 .brief-overview h1 { font: 700 24px/1.12 Inter, "DM Sans", sans-serif; letter-spacing: -.48px; text-transform: capitalize; }
 .brief-location { display: flex; align-items: center; gap: 4px; margin: 6px 0 0; color: #888; font-size: 12px; }
 .brief-summary { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; padding: 0 6px 24px; }
@@ -61,7 +60,7 @@
 .pricing-sources ul { padding-left: 18px; }
 .pricing-sources a { color: #203a5f; text-decoration: underline; }
 
-.brief-ready svg, .brief-location svg, .observations svg, .brief-actions svg { flex-shrink: 0; }
+.brief-location svg, .observations svg, .brief-actions svg { flex-shrink: 0; }
 
 @media (max-width: 359px) {
   .result-brief-page { padding-right: 12px; padding-left: 12px; }

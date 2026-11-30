@@ -7,8 +7,13 @@ test("signed upload and cloud deep links are available only to their account", a
   const firstAccount = `cloud-a-${randomUUID()}`;
   await signInLocally(context, baseURL, firstAccount);
   await addHome(page, "HDB", "Cloud browser fixture");
-  await expect(page.getByText(/Demo saves photos as private attachments.*Demo does not analyze photos/)).toBeVisible();
-  await expect(page.getByRole("button", { name: "Add attachment" })).toBeVisible();
+  const privacy = page.getByText("Privacy & limits", { exact: true });
+  const demoPhotoNote = page.getByText(/Demo saves photos as private attachments.*Demo does not analyze photos/);
+  await expect(demoPhotoNote).toBeHidden();
+  await privacy.click();
+  await expect(demoPhotoNote).toBeVisible();
+  await privacy.click();
+  await expect(page.getByRole("button", { name: "Add photos", exact: true })).toBeVisible();
   const buffer = await sharp({ create: { width: 320, height: 240, channels: 3, background: "#525672" } }).jpeg().toBuffer();
   await page.locator('input[type="file"]').setInputFiles([1, 2].map((number) => ({
     name: `fixture-${number}.jpg`, mimeType: "image/jpeg", buffer,

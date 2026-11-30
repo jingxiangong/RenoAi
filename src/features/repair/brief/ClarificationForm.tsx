@@ -184,9 +184,7 @@ export function ClarificationForm({ requestId }: { requestId: string }) {
           </section>
 
           <div className="clarification-actions">
-            {busy
-              ? <button className="clarification-back" type="button" onClick={leaveQuestions}>Stop waiting</button>
-              : questionIndex > 0 && <button className="clarification-back" type="button" onClick={() => showQuestion(questionIndex - 1)}><ArrowLeft size={17} /> Back</button>}
+            {!busy && questionIndex > 0 && <button className="clarification-back" type="button" onClick={() => showQuestion(questionIndex - 1)}><ArrowLeft size={17} /> Back</button>}
             <button className="clarification-continue" type="submit" disabled={!currentAnswer.trim() || busy}>
               {busy ? "Updating..." : questionIndex === questions.length - 1 ? "Update brief" : "Continue"}
               {!busy && <ArrowRight size={17} />}

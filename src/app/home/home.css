@@ -10,7 +10,7 @@
   letter-spacing: -.24px;
 }
 .home-logo img { width: 32px; height: 32px; flex: 0 0 32px; border-radius: 8px; object-fit: cover; }
-.home-hero { margin: 58px 0 29px; text-align: center; }
+.home-hero { margin: 42px 0 21px; text-align: center; }
 .home-hero h1 {
   color: #000;
   font-family: var(--font-sf-display);
@@ -19,7 +19,10 @@
   line-height: 38px;
   letter-spacing: -.32px;
 }
-.home-hero p { margin: 1px 0 0; color: #939090; font-size: 16px; font-weight: 300; line-height: 21px; letter-spacing: -.16px; }
+
+@media (max-height: 600px) {
+  .home-hero { margin: 22px 0 16px; }
+}
 
 @media (max-width: 480px) {
   .home-shell:has(.composer-card:focus-within) .brief-bottom-nav {

@@ -5,7 +5,7 @@
 .ai-processing-content { padding: 30px 20px 0; }
 .ai-detect-message { display: flex; width: min(264px, calc(100% - 22px)); min-height: 64px; align-items: center; gap: 11px; margin-left: auto; padding: 8px 14px; border-radius: 20px; background: #f1f1f1; }
 .ai-detect-message p { margin: 0; color: #000; font-size: 13px; font-weight: 400; line-height: 17px; overflow-wrap: anywhere; }
-.ai-detect-card { min-height: 362px; margin-top: 24px; padding: 21px 21px 19px; border: 1px solid #e1e1e1; border-radius: 15px; background: #fff; }
+.ai-detect-card { margin-top: 24px; padding: 21px 21px 19px; border: 1px solid #e1e1e1; border-radius: 15px; background: #fff; }
 .ai-detect-photo { position: relative; width: 112px; height: 112px; overflow: hidden; border-radius: 14px; background: linear-gradient(145deg, #ededed, #dedede); }
 .ai-detect-photo > img, .ai-detect-photo > span { display: block; width: 112px; height: 112px; object-fit: cover; background: linear-gradient(145deg, #ededed, #dedede); }
 .ai-scan-line { position: absolute; top: 5px; right: 5px; left: 5px; height: 2px; border-radius: 2px; background: linear-gradient(90deg, transparent, #111 22%, #6f7884 78%, transparent); box-shadow: 0 0 12px rgba(17, 17, 17, .34); animation: ai-scan 1.5s ease-in-out infinite; }
@@ -19,7 +19,6 @@
 @keyframes ai-progress { 0%, 100% { opacity: .45; transform: scale(1); } 50% { opacity: 1; transform: scale(1.25); } }
 .ai-processing-error { max-width: 310px; margin: 19px 0 0; color: #a53318; font-size: 13px; font-weight: 400; line-height: 19px; }
 .ai-processing-error button { margin: 0 6px 6px 0; }
-.ai-processing-stop { margin-top: 20px; color: #536375; font-size: 13px; line-height: 1.4; }
 
 @media (prefers-reduced-motion: reduce) {
   .ai-scan-line, .ai-progress-dots i { animation: none; }

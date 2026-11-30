@@ -68,9 +68,13 @@ test("short-screen Demo keeps the confirmed brief, original home and account bou
   await signInLocally(context, baseURL, "test-a");
   await addHome(page, "HDB", "Tampines fixture");
   await expect(page.getByText("Text demo.", { exact: true })).toBeVisible();
+  const privacy = page.getByText("Privacy & limits", { exact: true });
+  await expect(page.getByText(/Preset repair rules choose questions and suggestions/)).toBeHidden();
+  await privacy.click();
   await expect(page.getByText(/Preset repair rules choose questions and suggestions/)).toBeVisible();
   await expect(page.getByText("Photo uploads are off for this demo.")).toBeVisible();
-  await expect(page.getByRole("button", { name: "Add attachment" })).toHaveCount(0);
+  await privacy.click();
+  await expect(page.getByRole("button", { name: "Add photos" })).toHaveCount(0);
   const voice = page.getByRole("button", { name: "Start voice input" });
   await expect(voice).toHaveAccessibleDescription(/may send audio to your browser’s speech service/);
   const propertyTrigger = page.getByRole("button", { name: "HDB · My Home", exact: true });
@@ -96,7 +100,18 @@ test("short-screen Demo keeps the confirmed brief, original home and account bou
   const continueButton = dialog.getByRole("button", { name: /continue|update brief/i });
   await answer.press("Tab");
   await expect(continueButton).toBeFocused();
+  const clarification = Promise.withResolvers();
+  await page.route("**/api/clarify", async (route) => {
+    await clarification.promise;
+    await route.continue();
+  }, { times: 1 });
   await continueButton.press("Enter");
+  try {
+    await expect(dialog.getByRole("button", { name: "Updating..." })).toBeDisabled();
+    await expect(dialog.getByRole("button", { name: "Stop waiting" })).toHaveCount(0);
+  } finally {
+    clarification.resolve();
+  }
   await page.setViewportSize({ width: 390, height: 520 });
 
   await expect(page).toHaveURL(/\/review(?:\?|$)/);
@@ -154,9 +169,9 @@ test("short-screen Demo keeps the confirmed brief, original home and account bou
   await expect(page.getByRole("heading", { name: "Door", exact: true })).toHaveCount(0);
 });
 
-test("stopping analysis wait leaves the saved repair and stops browser status requests", async ({ context, page, baseURL }) => {
-  await signInLocally(context, baseURL, "stop-wait-fixture");
-  await addHome(page, "HDB", "Stop waiting fixture");
+test("leaving the progress page preserves the repair and stops browser status requests", async ({ context, page, baseURL }) => {
+  await signInLocally(context, baseURL, "leave-progress-fixture");
+  await addHome(page, "HDB", "Leave progress fixture");
   await page.clock.install();
   const calls = [];
   await page.route("**/api/problem-brief", async (route) => {
@@ -164,10 +179,14 @@ test("stopping analysis wait leaves the saved repair and stops browser status re
     await route.fulfill({ status: 202, json: { state: "pending" } });
   });
   await submitRepair(page, "My bedroom door rubs against the floor and will not close properly.");
-  await page.getByRole("button", { name: "Stop waiting" }).click();
+  await expect(page.getByRole("heading", { name: "Preparing your repair brief" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Stop waiting" })).toHaveCount(0);
+  await page.goBack();
+  await expect(page).toHaveURL(/\/home$/);
+  await page.clock.fastForward(10_000);
+  await page.getByRole("link", { name: "Requests", exact: true }).click();
   await expect(page).toHaveURL(/\/requests$/);
   await expect(page.getByRole("link", { name: /My bedroom door rubs/ })).toBeVisible();
-  await page.clock.fastForward(10_000);
   expect(calls).toHaveLength(1);
   expect(calls[0]).not.toHaveProperty("status_only", true);
 });
@@ -183,7 +202,7 @@ test("a stalled analysis response reaches the browser deadline without an automa
   // Keep the request pending so the browser deadline must abort it.
   await page.route("**/api/problem-brief", () => { calls++; });
   await submitRepair(page, "My bedroom door rubs against the floor and will not close properly.");
-  await expect(page.getByText("Stopped waiting for this analysis.", { exact: false })).toBeVisible();
+  await expect(page.getByText("Analysis is taking longer than expected.", { exact: false })).toBeVisible();
   await expect(page.getByRole("button", { name: "Resume analysis" })).toBeVisible();
   expect(calls).toBe(1);
 });
@@ -250,6 +269,7 @@ test("both reports print five complete recommendations and two photos on A4 and 
     }));
     record.evidence.photos = photos;
     record.project.evidence.photos = photos;
+    record.project.problem.duration = " Unknown ";
     record.project.repair.recommended_work = fixtureSteps.join("\n\n");
     record.project.pricing = {
       available: false,
@@ -321,6 +341,7 @@ test("both reports print five complete recommendations and two photos on A4 and 
       }
       expect(extractedText).toContain("Demo assessment");
       expect(extractedText).toContain("An on-site inspection is needed to estimate the price.");
+      expect(extractedText).not.toMatch(/Brief ready|Present for Unknown/);
       expect(extractedText).not.toMatch(/(Export|Save) PDF/);
       const embeddedImages = execFileSync("pdfimages", ["-list", destination], { encoding: "utf8" });
       expect(embeddedImages.match(/\bimage\s+1600\s+1200\b/g)).toHaveLength(2);

@@ -1,7 +1,6 @@
 /* eslint-disable @next/next/no-img-element -- Selected images are local blob previews. */
 import { useEffect, useRef, type RefObject } from "react";
-import { Plus, X } from "lucide-react";
-import { MAX_REPAIR_PHOTOS } from "@/lib/repair-limits";
+import { X } from "lucide-react";
 import { SUPPORTED_PHOTO_TYPES, type RepairAttachment } from "./repair-evidence";
 
 function AttachmentPreview({ file, onRemove, disabled }: {
@@ -43,20 +42,12 @@ export function RepairAttachments({ attachments, disabled, inputRef, onAdd, onRe
   onRemove: (id: string) => void;
 }) {
   return (
-    <div className="composer-photos">
-      <button
-        className="composer-add"
-        type="button"
-        aria-label="Add photos"
-        disabled={disabled || attachments.length >= MAX_REPAIR_PHOTOS}
-        onClick={() => inputRef.current?.click()}
-      >
-        <Plus size={25} strokeWidth={1.7} />
-        <span>Add</span>
-      </button>
-      {attachments.map(({ id, file }) => (
-        <AttachmentPreview key={id} file={file} disabled={disabled} onRemove={() => onRemove(id)} />
-      ))}
+    <>
+      {attachments.length > 0 && <div className="composer-photos">
+        {attachments.map(({ id, file }) => (
+          <AttachmentPreview key={id} file={file} disabled={disabled} onRemove={() => onRemove(id)} />
+        ))}
+      </div>}
       <input
         ref={inputRef}
         hidden
@@ -68,6 +59,6 @@ export function RepairAttachments({ attachments, disabled, inputRef, onAdd, onRe
           event.target.value = "";
         }}
       />
-    </div>
+    </>
   );
 }

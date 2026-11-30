@@ -18,7 +18,6 @@ export default async function HomePage({ searchParams }: PageProps<"/home">) {
       <MobileHeader user={session?.user} />
       <section className="home-hero">
         <h1>What needs fixing?</h1>
-        <p>{photos ? "Add a photo and tell us what happened" : "Tell us what happened"}</p>
       </section>
       <RepairComposer
         draftId={typeof draft === "string" && /^[A-Za-z0-9_-]{1,128}$/.test(draft) ? draft : undefined}

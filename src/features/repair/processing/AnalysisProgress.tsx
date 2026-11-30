@@ -52,11 +52,6 @@ export function AnalysisProgress({ requestId, mode }: { requestId: string; mode:
   const backTo = isFinal ? `/repair/${requestId}/review` : "/requests";
   const heading = error ? "Analysis paused" : sync.loading ? "Loading your repair request" : isFinal ? "Preparing your repair plan" : "Preparing your repair brief";
 
-  function stopWaiting() {
-    job.current?.controller.abort();
-    router.replace("/requests");
-  }
-
   return (
     <main className="brief-shell ai-processing-shell">
       <header className="ai-detect-header">
@@ -85,15 +80,7 @@ export function AnalysisProgress({ requestId, mode }: { requestId: string; mode:
                 {isFinal ? "Back to review" : "Saved requests"}
               </button>
             </div>
-          ) : (
-            <>
-              <div className="ai-progress-dots" aria-hidden><i /><i /><i /></div>
-              {hasRequest && !sync.loading && <div className="ai-processing-stop">
-                {source === "live" && <p>A request already sent may finish after you leave.</p>}
-                <button className="secondary-btn" type="button" onClick={stopWaiting}>Stop waiting</button>
-              </div>}
-            </>
-          )}
+          ) : <div className="ai-progress-dots" aria-hidden><i /><i /><i /></div>}
         </div>
       </section>
     </main>

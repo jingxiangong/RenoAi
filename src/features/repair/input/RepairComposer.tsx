@@ -3,7 +3,7 @@
 import { useRef, useState, type ClipboardEvent } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { ArrowUp, BrickWall, DoorClosed, Droplet, Grid2X2, LoaderCircle, Mic, Plus, Square, X, Zap } from "lucide-react";
+import { ArrowUp, BrickWall, ChevronDown, DoorClosed, Droplet, Grid2X2, LoaderCircle, Mic, Plus, Square, X, Zap } from "lucide-react";
 import { useLocalStore, useSyncState } from "@/features/account-data/context";
 import type { RepairRequest } from "@/features/account-data/store";
 import { MAX_REPAIR_DESCRIPTION_LENGTH, MAX_REPAIR_PHOTOS } from "@/lib/repair-limits";
@@ -15,11 +15,11 @@ import { appendAttachments, cancelRepairEvidence, prepareRepairEvidence, type At
 import { useVoiceInput } from "./useVoiceInput";
 
 const categories = [
-  { label: "Water", sub: "Leak", icon: Droplet, tint: "#3b82f6" },
-  { label: "Electrical", sub: "Power issue", icon: Zap, tint: "#f59e0b" },
-  { label: "Door / Cabinet", sub: "Woodwork", icon: DoorClosed, tint: "#1e2939" },
-  { label: "Wall / Ceiling", sub: "Crack, stain", icon: BrickWall, tint: "#0f766e" },
-  { label: "Tiles / Floor", sub: "Tiles, floor", icon: Grid2X2, tint: "#6b7280" },
+  { label: "Water", icon: Droplet, tint: "#3b82f6" },
+  { label: "Electrical", icon: Zap, tint: "#f59e0b" },
+  { label: "Door / Cabinet", icon: DoorClosed, tint: "#1e2939" },
+  { label: "Wall / Ceiling", icon: BrickWall, tint: "#0f766e" },
+  { label: "Tiles / Floor", icon: Grid2X2, tint: "#6b7280" },
 ];
 
 type ComposerSettings = {
@@ -177,7 +177,7 @@ function Composer({ settings, initialDraft }: { settings: ComposerSettings; init
         <textarea
           className="composer-textarea"
           aria-label="Describe the repair"
-          placeholder={canUpload ? "Describe the repair. You can paste a photo here." : "Describe the repair."}
+          placeholder="Describe the repair…"
           maxLength={MAX_REPAIR_DESCRIPTION_LENGTH}
           readOnly={busy}
           value={description}
@@ -187,13 +187,14 @@ function Composer({ settings, initialDraft }: { settings: ComposerSettings; init
         {error && <p className="composer-error" role="alert">{error}</p>}
         {!settings.analysisAvailable && <p className="composer-error" role="status">Live AI is currently unavailable.</p>}
         {!hasHome && !sync.loading && <p className="composer-note">{initialDraft ? "The home linked to this draft is unavailable." : <Link href="/onboarding?mode=new">Add a home to submit a repair</Link>}</p>}
-        {!canUpload && !sync.loading && <p className="composer-note">{isDemo ? "Photo uploads are off for this demo." : "Photo uploads are unavailable."}</p>}
+        {!isDemo && !canUpload && !sync.loading && <p className="composer-note">Photo uploads are unavailable.</p>}
         <div className="composer-toolbar">
-          {canUpload && <button className="composer-icon-btn" type="button" aria-label="Add attachment" disabled={busy || attachments.length >= MAX_REPAIR_PHOTOS} onClick={() => fileRef.current?.click()}>
-            <Plus size={18} />
+          {canUpload && <button className="composer-icon-btn" type="button" disabled={busy || attachments.length >= MAX_REPAIR_PHOTOS} onClick={() => fileRef.current?.click()}>
+            <Plus aria-hidden size={17} />
+            Add photos
           </button>}
           <div className="composer-voice-action">
-            {!trimmedDescription && !listening && <span className="composer-listening-copy" id="repair-voice-privacy">Voice input may send audio to your browser’s speech service.</span>}
+            {!trimmedDescription && !listening && <span className="composer-listening-copy" aria-hidden>Browser may send audio.</span>}
             {listening && <span className="composer-listening-copy" role="status">Listening…</span>}
             <button
               className={cn("composer-mic-btn", listening && "listening")}
@@ -214,22 +215,28 @@ function Composer({ settings, initialDraft }: { settings: ComposerSettings; init
           </div>
         </div>
       </section>
-      <div className="composer-disclosure">
+      <details className="composer-disclosure">
+        <summary>
+          {isDemo ? <strong>{sync.mode === "local" ? "Text demo." : "Demo mode."}</strong> : <span>Repair details go to Qwen.</span>}
+          <span className="composer-disclosure-label">Privacy &amp; limits <ChevronDown aria-hidden size={14} /></span>
+        </summary>
         {canUpload && <p>
           {isDemo && "Demo saves photos as private attachments to view with your repair. Demo does not analyze photos. "}
-          Up to {MAX_REPAIR_PHOTOS} photos per repair, {photoSize} each. JPEG, PNG or WebP.
+          Add or paste up to {MAX_REPAIR_PHOTOS} photos, {photoSize} each (JPEG, PNG or WebP).
         </p>}
+        {isDemo && !canUpload && !sync.loading && <p>Photo uploads are off for this demo.</p>}
         <p>{isDemo
-          ? <><strong>{sync.mode === "local" ? "Text demo." : "Demo mode."}</strong> Preset repair rules choose questions and suggestions from your description and answers. No repair details or photos go to Qwen.</>
-          : "Live AI sends your repair description, any photos, clarification answers and confirmed brief to Qwen for assessment. Qwen handles that data under its provider retention terms."} Avoid sharing full addresses, identity documents or other private details.</p>
+          ? "Preset repair rules choose questions and suggestions from your description and answers. No repair details or photos go to Qwen."
+          : "Live AI sends your description, photos, answers and confirmed brief to Qwen under its retention terms."} Avoid sharing addresses, IDs or other private details.</p>
         <p>{sync.mode === "cloud"
-          ? `Cloud repair details and photos become eligible for automated cleanup after ${settings.retentionDays} days without an update.`
-          : sync.mode === "local" ? "This demo saves repair details in this browser." : ""} Delete a repair from <Link href="/requests">Saved Requests</Link>.</p>
-      </div>
-      <section className="issue-section" aria-label="Choose likely issue">
-        <div className="issue-label">Choose likely issue</div>
+          ? `Cloud details and photos are eligible for cleanup after ${settings.retentionDays} days without an update.`
+          : sync.mode === "local" ? "This demo saves repair details in this browser." : ""} Delete a repair in <Link href="/requests">Saved Requests</Link>.</p>
+        <p id="repair-voice-privacy">Voice input may send audio to your browser’s speech service.</p>
+      </details>
+      <section className="issue-section" aria-label="Issue type">
+        <div className="issue-label">Issue type</div>
         <div className="issue-row">
-          {categories.map(({ label, sub, icon: Icon, tint }) => (
+          {categories.map(({ label, icon: Icon, tint }) => (
             <button
               type="button"
               disabled={busy}
@@ -239,7 +246,7 @@ function Composer({ settings, initialDraft }: { settings: ComposerSettings; init
               onClick={() => setCategory(category === label ? undefined : label)}
             >
               <Icon aria-hidden size={22} color={tint} strokeWidth={1.75} />
-              <span><strong>{label}</strong><small>{sub}</small></span>
+              <span>{label}</span>
             </button>
           ))}
         </div>
