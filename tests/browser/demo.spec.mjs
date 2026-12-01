@@ -1,7 +1,7 @@
 import { expect, test } from "@playwright/test";
 import { execFileSync } from "node:child_process";
 import sharp from "sharp";
-import { addHome, signInLocally, submitRepair } from "./session-fixtures.mjs";
+import { addHome, captureBrowserDialogs, signInLocally, submitRepair } from "./session-fixtures.mjs";
 
 const repairEndpoints = ["/api/problem-brief", "/api/clarify", "/api/analyse"];
 const privatePostEndpoints = ["/api/uploads", "/api/confirm", ...repairEndpoints];
@@ -170,8 +170,22 @@ test("short-screen Demo keeps the confirmed brief, original home and account bou
   await page.getByRole("button", { name: "Confirm and generate report" }).click();
   await expect(page.getByRole("heading", { name: "Saved fixture", exact: true })).toBeVisible();
   await page.getByRole("link", { name: "Back to saved requests" }).click();
-  page.once("dialog", (dialog) => dialog.accept());
-  await page.getByRole("button", { name: /delete .*saved fixture/i }).click();
+  const browserDialogs = captureBrowserDialogs(page);
+  const removeRequest = page.getByRole("button", { name: /delete .*saved fixture/i });
+  const deleteRequest = page.getByRole("alertdialog", { name: "Delete request?" });
+  await removeRequest.click();
+  expect(browserDialogs).toEqual([]);
+  await expect(deleteRequest).toBeVisible();
+  const cancelDelete = deleteRequest.getByRole("button", { name: "Cancel", exact: true });
+  await expect(cancelDelete).toBeFocused();
+  await cancelDelete.click();
+  await expect(deleteRequest).toBeHidden();
+  await expect(removeRequest).toBeFocused();
+  await expect(page.getByRole("heading", { name: /saved fixture/i })).toBeVisible();
+  await removeRequest.click();
+  await deleteRequest.getByRole("button", { name: "Delete request", exact: true }).click();
+  await expect(deleteRequest).toBeHidden();
+  expect(browserDialogs).toEqual([]);
   await expect(page.getByRole("heading", { name: /saved fixture/i })).toHaveCount(0);
   await page.reload();
   await expect(page.getByRole("heading", { name: /bedroom door/i })).toBeVisible();
@@ -190,6 +204,66 @@ test("short-screen Demo keeps the confirmed brief, original home and account bou
   await page.goto(resultUrl);
   await expect(page.getByText(/project not found|request not found|repair not found/i)).toBeVisible();
   await expect(page.getByRole("heading", { name: "Door", exact: true })).toHaveCount(0);
+});
+
+async function saveDoorReport(page, room) {
+  await submitRepair(page, `The ${room} door is rubbing the floor and needs a small hinge adjustment.`);
+  await expect(page).toHaveURL(/\/review(?:\?|$)/);
+  await page.getByRole("button", { name: "Confirm and generate report" }).click();
+  await expect(page).toHaveURL(/\/result(?:\?|$)/);
+  return page.url();
+}
+
+test("deleting a home in Demo removes only its repairs and preserves cancellation", async ({ context, page, baseURL }) => {
+  await signInLocally(context, baseURL, "home-delete-fixture");
+  await addHome(page, "HDB", "Home to delete");
+  const deletedReport = await saveDoorReport(page, "bedroom");
+  await page.goto("/home");
+  await saveDoorReport(page, "kitchen");
+  await addHome(page, "Condo", "Home to keep", "/onboarding?mode=new");
+  const keptReport = await saveDoorReport(page, "bathroom");
+
+  const browserDialogs = captureBrowserDialogs(page);
+  await page.goto("/home");
+  const keptHome = page.getByRole("button", { name: "Condo · My Home 2", exact: true });
+  await keptHome.click();
+  await page.getByRole("button", { name: /HDB · My Home.*Home to delete/ }).click();
+  const selectedHome = page.getByRole("button", { name: "HDB · My Home", exact: true });
+  const removeHome = page.getByRole("button", { name: "Delete HDB · My Home", exact: true });
+  const deleteHome = page.getByRole("alertdialog", { name: "Delete home?" });
+  await selectedHome.click();
+  await removeHome.click();
+  expect(browserDialogs).toEqual([]);
+  await expect(deleteHome).toContainText(/all its repair requests, reports, and photos/i);
+  const cancel = deleteHome.getByRole("button", { name: "Cancel", exact: true });
+  await expect(cancel).toBeFocused();
+  await cancel.press("Escape");
+  await expect(deleteHome).toBeHidden();
+  await expect(selectedHome).toBeVisible();
+
+  await page.goto("/requests");
+  const bedroomDoor = page.getByRole("heading", { name: /bedroom door/i });
+  const kitchenDoor = page.getByRole("heading", { name: /kitchen door/i });
+  const bathroomDoor = page.getByRole("heading", { name: /bathroom door/i });
+  await expect(bedroomDoor).toBeVisible();
+  await expect(kitchenDoor).toBeVisible();
+  await expect(bathroomDoor).toBeVisible();
+
+  await page.goto("/home");
+  await selectedHome.click();
+  await removeHome.click();
+  await deleteHome.getByRole("button", { name: "Delete home", exact: true }).click();
+  await expect(deleteHome).toBeHidden();
+  await expect(keptHome).toBeVisible();
+  expect(browserDialogs).toEqual([]);
+  await page.goto("/requests");
+  await expect(bedroomDoor).toHaveCount(0);
+  await expect(kitchenDoor).toHaveCount(0);
+  await expect(bathroomDoor).toBeVisible();
+  await page.goto(deletedReport);
+  await expect(page.getByText(/project not found|repair not found|request not found/i)).toBeVisible();
+  await page.goto(keptReport);
+  await expect(page.getByRole("heading", { name: "Door", exact: true })).toBeVisible();
 });
 
 test("leaving the progress page preserves the repair and stops browser status requests", async ({ context, page, baseURL }) => {

@@ -81,6 +81,11 @@ const SaveMutationSchema = z.discriminatedUnion("kind", [
   MutationSchema.extend({ kind: z.literal("request"), data: RepairRequestSchema }),
 ]);
 
+const DeleteMutationSchema = z.discriminatedUnion("kind", [
+  MutationSchema.extend({ kind: z.literal("property"), cascadeRepairs: z.boolean().optional() }),
+  MutationSchema.extend({ kind: z.literal("request"), cascadeRepairs: z.never().optional() }),
+]);
+
 function mutationResponse(result: Awaited<ReturnType<typeof mutateAccountRecord>>) {
   switch (result.status) {
     case "ok":
@@ -92,7 +97,7 @@ function mutationResponse(result: Awaited<ReturnType<typeof mutateAccountRecord>
     case "property":
       return json({ ...result, error: "The home for this repair is missing." }, 409);
     case "property_in_use":
-      return json({ ...result, error: "A saved repair still uses this home. Delete its repair records first." }, 409);
+      return json({ ...result, error: "This home now has linked repair requests. Review them before deleting the home." }, 409);
     case "evidence":
       return json({ ...result, error: "These photos are unavailable for this repair." }, 409);
     case "active_limit":
@@ -112,7 +117,7 @@ export const POST = accountRoute("Unable to save data.", async (request, account
 });
 
 export const DELETE = accountRoute("Unable to delete data.", async (request, account) => {
-  const input = MutationSchema.parse(await readBoundedRequestJson(request, 4 * 1024));
+  const input = DeleteMutationSchema.parse(await readBoundedRequestJson(request, 4 * 1024));
   const ownerId = await reserveDataRequest(account);
   return mutationResponse(await mutateAccountRecord(ownerId, input));
 });

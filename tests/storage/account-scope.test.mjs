@@ -237,7 +237,83 @@ test("cloud deep links hydrate from a fresh account and retain their own home", 
   assert.equal(store.selectedProperty().id, "home_b");
   assert.equal(store.property(item.property_id).id, home.id);
   assert.equal(store.syncState().skipped, 1);
-  assert.match(store.deleteProperty(home.id), /still uses this home/);
+  assert.match(store.deleteProperty(home.id), /linked repair requests/);
+});
+
+test("local home deletion removes only its confirmed linked repairs", async (context) => {
+  mockBrowser(context);
+  context.mock.method(globalThis, "fetch", async () => response({ mode: "local" }));
+  const store = createLocalStore("first");
+  await store.syncFromCloud();
+  assert.equal(store.saveProperty(home), true);
+  assert.equal(store.saveProperty({ ...home, id: "home_b" }), true);
+  assert.equal(store.saveRequest(repair("linked")), true);
+  assert.equal(store.saveRequest(repair("unrelated", undefined, { property_id: "home_b" })), true);
+
+  assert.equal(store.hasPropertyRepairs(home.id), true);
+  assert.match(store.deleteProperty(home.id), /linked repair requests/);
+  assert.equal(store.deleteProperty(home.id, true), null);
+  assert.deepEqual(store.properties().map(({ id }) => id), ["home_b"]);
+  assert.deepEqual(store.requests().map(({ id }) => id), ["unrelated"]);
+  assert.equal(store.saveRequest(repair("linked")), false);
+});
+
+test("confirmed cloud home deletion retries as one mutation and keeps linked reports hidden", async (context) => {
+  mockBrowser(context);
+  const saved = repair("linked", undefined, { revision: 2 });
+  const operations = [];
+  let offline = true;
+  context.mock.method(globalThis, "fetch", async (_url, options) => {
+    if (!options.method) return cloud([saved]);
+    operations.push(JSON.parse(options.body));
+    if (offline) throw new Error("Network failed");
+    return response({ status: "ok", revision: 2, deletedRepairs: [{ id: saved.id, revision: 3 }] });
+  });
+  const store = createLocalStore("first");
+  await store.syncFromCloud();
+  assert.equal(store.deleteProperty(home.id, true), null);
+  assert.equal(store.property(home.id), undefined);
+  assert.equal(store.request(saved.id), undefined);
+  await store.retrySync();
+  assert.equal(store.syncState().pending, 1);
+
+  const refreshed = createLocalStore("first");
+  await refreshed.syncFromCloud();
+  assert.equal(refreshed.request(saved.id), undefined);
+  offline = false;
+  await refreshed.retrySync();
+  await refreshed.syncFromCloud(true);
+  assert.equal(refreshed.syncState().pending, 0);
+  assert.equal(refreshed.property(home.id), undefined);
+  assert.equal(refreshed.request(saved.id), undefined);
+  assert.ok(operations.every(({ kind, cascadeRepairs }) => kind === "property" && cascadeRepairs));
+  assert.equal(new Set(operations.map(({ mutationId }) => mutationId)).size, 1);
+});
+
+test("an unlisted linked repair requires a new confirmation to remove a home", async (context) => {
+  mockBrowser(context);
+  const operations = [];
+  context.mock.method(globalThis, "fetch", async (_url, options) => {
+    if (!options.method) return cloud();
+    const operation = JSON.parse(options.body);
+    operations.push(operation);
+    return operation.cascadeRepairs
+      ? response({ status: "ok", revision: 2, deletedRepairs: [{ id: "unlisted", revision: 2 }] })
+      : response({ status: "property_in_use", error: "This home now has linked repair requests." }, 409);
+  });
+  const store = createLocalStore("first");
+  await store.syncFromCloud();
+  assert.equal(store.hasPropertyRepairs(home.id), false);
+  assert.equal(store.deleteProperty(home.id), null);
+  await store.retrySync();
+  assert.equal(store.property(home.id)?.id, home.id);
+  assert.equal(store.hasPropertyRepairs(home.id), true);
+  assert.match(store.deleteProperty(home.id), /linked repair requests/);
+
+  assert.equal(store.deleteProperty(home.id, true), null);
+  await store.retrySync();
+  assert.equal(store.property(home.id), undefined);
+  assert.deepEqual(operations.map(({ cascadeRepairs }) => cascadeRepairs), [undefined, true]);
 });
 
 test("a failed edit survives refresh and retries the same version and mutation ID", async (context) => {

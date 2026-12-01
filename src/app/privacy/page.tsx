@@ -26,7 +26,7 @@ export default async function PrivacyPage() {
 
       <h2>Storage, deletion and sharing</h2>
       <p>Cloud records and photos are kept in private Supabase storage behind your RenoAI account. Authorized photo links expire, and a copy already downloaded or cached can remain accessible after expiry. In local Demo mode, records stay in an account-scoped cache in your browser.</p>
-      <p>Cloud repairs and photos become eligible for cleanup after {retentionDays()} days without an update. You can also delete a repair from Saved Requests, or remove a home once its repairs are deleted. Clearing this site’s browser data removes its local cache, including any edits still waiting to sync. Logging out ends access through your current app session. Limited usage records needed to enforce service quotas can outlast a repair.</p>
+      <p>Cloud repairs and photos become eligible for cleanup after {retentionDays()} days without an update. You can delete individual repairs from Saved Requests. Deleting a home also deletes its linked repairs and reports and schedules their cloud photos for removal. Clearing this site’s browser data removes its local cache, including any edits still waiting to sync. Logging out ends access through your current app session. Limited usage records needed to enforce service quotas can outlast a repair.</p>
       <p>The contractor view belongs to your account. You choose who receives a printed report or PDF. Those copies can include your description, home details and photos.</p>
 
       {contactEmail && <>

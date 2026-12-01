@@ -2,7 +2,8 @@
 
 import Link from "next/link";
 import { Trash2 } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import { DeleteConfirmationDialog } from "@/components/DeleteConfirmationDialog";
 import { useLocalStore, useSyncState } from "@/features/account-data/context";
 import { clearClarificationDraft } from "@/features/repair/brief/clarification-draft";
 import { EvidencePhoto } from "@/features/repair/evidence/EvidencePhoto";
@@ -66,7 +67,9 @@ export function RequestList() {
   const localStore = useLocalStore();
   const syncState = useSyncState();
   const [entries, setEntries] = useState<RequestEntry[]>([]);
+  const [deleteTarget, setDeleteTarget] = useState<RepairRequest | null>(null);
   const [deleteError, setDeleteError] = useState("");
+  const listRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
     const sync = () => {
       const homes = new Map(localStore.properties().map((property) => [property.id, property]));
@@ -76,23 +79,35 @@ export function RequestList() {
     return localStore.subscribe(sync);
   }, [localStore]);
 
-  function deleteRequest(item: RepairRequest) {
-    const title = item.analysis?.problem_brief.affected_item || item.category_hint || "this request";
-    if (!window.confirm(`Delete ${title}? This cannot be undone.`)) return;
-    if (!localStore.deleteRequest(item.id)) {
+  function confirmDelete() {
+    if (!deleteTarget) return;
+    if (!localStore.deleteRequest(deleteTarget.id)) {
       setDeleteError("The repair could not be deleted. Reload your saved requests and try again.");
       return;
     }
-    clearClarificationDraft(localStore.scope, item.id);
-    setDeleteError("");
+    clearClarificationDraft(localStore.scope, deleteTarget.id);
+    setDeleteTarget(null);
+    requestAnimationFrame(() => listRef.current?.focus());
   }
 
   return (
     <>
-      {deleteError && <p className="requests-error" role="alert">{deleteError}</p>}
-      {entries.length
-        ? <div className="requests-list">{entries.map((entry) => <RequestCard {...entry} key={entry.item.id} onDelete={deleteRequest} />)}</div>
-        : <div className="empty-state" role="status">{syncState.loading ? "Loading your repair briefs…" : syncState.error ?? "No saved repair briefs yet."}</div>}
+      <div ref={listRef} tabIndex={-1}>
+        {entries.length
+          ? <div className="requests-list">{entries.map((entry) => <RequestCard {...entry} key={entry.item.id} onDelete={(item) => {
+            setDeleteError("");
+            setDeleteTarget(item);
+          }} />)}</div>
+          : <div className="empty-state" role="status">{syncState.loading ? "Loading your repair briefs…" : syncState.error ?? "No saved repair briefs yet."}</div>}
+      </div>
+      {deleteTarget && <DeleteConfirmationDialog
+        title="Delete request?"
+        description={<>This will permanently remove <strong>{deleteTarget.analysis?.problem_brief.affected_item || deleteTarget.category_hint || "this request"}</strong> and any saved report and photos.</>}
+        confirmLabel="Delete request"
+        error={deleteError}
+        onCancel={() => setDeleteTarget(null)}
+        onConfirm={confirmDelete}
+      />}
     </>
   );
 }

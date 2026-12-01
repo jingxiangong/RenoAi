@@ -22,4 +22,3 @@
 .requests-delete:hover { border-color: #e8bbb7; background: #fff5f4; }
 .requests-delete:active { transform: scale(.96); }
 .requests-delete:focus-visible { outline: 2px solid #b3433c; outline-offset: 2px; }
-.requests-error { margin: 0 0 14px; color: #941f1a; }

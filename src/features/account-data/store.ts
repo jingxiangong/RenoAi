@@ -1,4 +1,5 @@
 import type { Property } from "@/schemas/property.schema";
+import { clearClarificationDraft } from "@/features/repair/brief/clarification-draft";
 import { RecordRevisionSchema, RepairRequestSchema, type RepairRequest, type RepairRequestInput } from "@/schemas/repair-request.schema";
 import { AccountSnapshotAccessError, fetchCloudSnapshot } from "./cloud-snapshot";
 import {
@@ -20,12 +21,42 @@ const ACCOUNT_API_TIMEOUT_MS = 15_000;
 const ACCOUNT_REFRESH_INTERVAL_MS = 30_000;
 const OUTBOX_CONCURRENCY = 4;
 const REMOVED_RECORD_MESSAGE = "This record was deleted. Pending changes were kept on this device.";
+const LINKED_REPAIRS_MESSAGE = "This home now has linked repair requests. Review them before deleting the home.";
+const DeletedRepairSchema = TombstoneSchema.pick({ id: true, revision: true });
+
+function linkedRepairs(state: DiskState, homeId: string) {
+  const records = new Map(state.requests.filter((item) => item.property_id === homeId).map((item) => [item.id, item]));
+  for (const change of state.pending) {
+    if (change.kind === "request" && !change.removedElsewhere && change.data?.property_id === homeId) {
+      records.set(change.id, change.data);
+    }
+  }
+  return [...records.values()];
+}
+
+function removesHomeAndRepairs(change: PendingMutation, homeId?: string) {
+  return change.kind === "property" && !change.data && change.cascadeRepairs === true
+    && (homeId === undefined || change.id === homeId);
+}
+
+function removeLinkedRepairs(state: DiskState, homeId: string, deleted: { id: string; revision: number }[] = []) {
+  const revisions = new Map(linkedRepairs(state, homeId).map(({ id, revision }) => [id, revision + 1]));
+  for (const { id, revision } of deleted) revisions.set(id, revision);
+  state.requests = state.requests.filter(({ id }) => !revisions.has(id));
+  state.pending = state.pending.filter(({ kind, id }) => kind !== "request" || !revisions.has(id));
+  const removed = new Set(state.removed.map(mutationIdentity));
+  for (const [id, revision] of revisions) {
+    if (!removed.has(`request:${id}`)) state.removed.push({ kind: "request", id, revision });
+  }
+  return [...revisions.keys()];
+}
 
 export function createLocalStore(scope: string | null, verifiedLegacyScope?: string | null) {
   const prefix = `renoai.account.${scope}`;
   const diskKey = `${prefix}.v1`;
   const selectedPropertyKey = `${prefix}.selected-property`;
   const writes = new Map<string, Promise<void>>();
+  const homesWithUnlistedRepairs = new Set<string>();
   let outboxFlush: Promise<void> | undefined;
   let cloudSync: Promise<void> | undefined;
   let sessionCheck: Promise<void> | undefined;
@@ -81,6 +112,7 @@ export function createLocalStore(scope: string | null, verifiedLegacyScope?: str
   function markAccountChanged() {
     invalidScope = true;
     loginEpoch++;
+    homesWithUnlistedRepairs.clear();
     memoryRecords = undefined;
     mode = "unavailable";
     error = "Your signed-in account changed. Reload this page to continue.";
@@ -139,7 +171,11 @@ export function createLocalStore(scope: string | null, verifiedLegacyScope?: str
         else requests.delete(change.id);
       }
     }
-    return { properties: [...properties.values()], requests: [...requests.values()] };
+    const deletingHomes = new Set(state.pending.filter((change) => removesHomeAndRepairs(change)).map(({ id }) => id));
+    return {
+      properties: [...properties.values()],
+      requests: [...requests.values()].filter(({ property_id }) => !deletingHomes.has(property_id)),
+    };
   }
 
   function properties() { return view().properties; }
@@ -173,6 +209,7 @@ export function createLocalStore(scope: string | null, verifiedLegacyScope?: str
     if (mode === "local" || mode === "cloud") error = null;
     if (mode === "local") {
       const revision = change.baseRevision + 1;
+      const cleared = removesHomeAndRepairs(change) ? removeLinkedRepairs(state, change.id) : [];
       if (change.kind === "property") {
         state.properties = change.data ? upsert(state.properties, { ...change.data, revision }) :
           state.properties.filter((item) => item.id !== change.id);
@@ -181,7 +218,9 @@ export function createLocalStore(scope: string | null, verifiedLegacyScope?: str
           state.requests.filter((item) => item.id !== change.id);
       }
       if (!change.data) state.removed.push({ kind: change.kind, id: change.id, revision });
-      return persist(state);
+      if (!persist(state)) return false;
+      for (const id of cleared) clearClarificationDraft(scope, id);
+      return true;
     }
     const key = mutationIdentity(change);
     if (!change.data && discardRejectedCreation(state, key)) return persist(state);
@@ -211,12 +250,17 @@ export function createLocalStore(scope: string | null, verifiedLegacyScope?: str
 
   function settleLocally(state: DiskState) {
     const current = view();
+    const cleared = [];
+    for (const change of state.pending) {
+      if (removesHomeAndRepairs(change)) cleared.push(...removeLinkedRepairs(state, change.id));
+    }
     for (const change of state.pending) {
       if (!change.data) state.removed.push({ kind: change.kind, id: change.id, revision: change.baseRevision + 1 });
     }
     state.properties = current.properties;
     state.requests = current.requests;
     state.pending = [];
+    return cleared;
   }
 
   function keepRemovedRecord(state: DiskState, item: { kind: RecordKind; id: string; revision: number }) {
@@ -235,9 +279,10 @@ export function createLocalStore(scope: string | null, verifiedLegacyScope?: str
     const state = readState();
     const current = state.pending.find((item) => item.mutationId === operation.mutationId);
     if (!current) return;
-    if (status === "property_in_use") {
+    if (status === "property_in_use" || (current.kind === "property" && !current.data && status === "conflict")) {
       state.pending = state.pending.filter((item) => item.mutationId !== operation.mutationId);
-      error = message;
+      if (status === "property_in_use") homesWithUnlistedRepairs.add(current.id);
+      error = status === "conflict" ? "This home changed elsewhere. Refresh saved data before deleting it." : message;
     } else {
       current.error = message;
       if (current.data && current.baseRevision === 0 && (status === "active_limit" || status === "record_limit")) {
@@ -256,7 +301,7 @@ export function createLocalStore(scope: string | null, verifiedLegacyScope?: str
     persist(state);
   }
 
-  function acceptMutation(operation: PendingMutation, revision: number, result: unknown) {
+  function acceptMutation(operation: PendingMutation, revision: number, result: unknown, deletedRepairs: unknown) {
     const state = readState();
     const index = state.pending.findIndex(({ mutationId }) => mutationId === operation.mutationId);
     if (index < 0 || state.pending[index].removedElsewhere) return;
@@ -270,6 +315,7 @@ export function createLocalStore(scope: string | null, verifiedLegacyScope?: str
         if (!current || item.revision >= current.revision) state.properties = upsert(state.properties, item);
       } else {
         state.properties = state.properties.filter((item) => item.id !== operation.id || item.revision > revision);
+        homesWithUnlistedRepairs.delete(operation.id);
       }
     } else if (operation.data) {
       const item = RepairRequestSchema.parse(result);
@@ -284,7 +330,11 @@ export function createLocalStore(scope: string | null, verifiedLegacyScope?: str
       if (next.data) next.data.revision = revision;
     }
     state.pending.splice(index, 1);
+    const cleared = removesHomeAndRepairs(operation)
+      ? removeLinkedRepairs(state, operation.id, parseList(DeletedRepairSchema, deletedRepairs))
+      : [];
     if (!persist(state)) throw new Error("The server saved this change, but device storage is unavailable.");
+    for (const id of cleared) clearClarificationDraft(scope, id);
   }
 
   async function send(operation: PendingMutation) {
@@ -301,7 +351,7 @@ export function createLocalStore(scope: string | null, verifiedLegacyScope?: str
       const response = await fetch("/api/data", {
         method: data ? "POST" : "DELETE",
         headers: { "Content-Type": "application/json", "x-reno-cache-scope": scope! },
-        body: JSON.stringify({ kind, id, baseRevision, mutationId, data }),
+        body: JSON.stringify({ kind, id, baseRevision, mutationId, data, cascadeRepairs: removesHomeAndRepairs(current) || undefined }),
         signal: AbortSignal.timeout(ACCOUNT_API_TIMEOUT_MS),
       });
       const result = await response.json();
@@ -313,7 +363,7 @@ export function createLocalStore(scope: string | null, verifiedLegacyScope?: str
         }
         return false;
       }
-      acceptMutation(current, RecordRevisionSchema.parse(result.revision), result.data);
+      acceptMutation(current, RecordRevisionSchema.parse(result.revision), result.data, result.deletedRepairs);
       return true;
     } catch {
       handleFailedWrite(current, "Cloud save failed. Try again when you are online.");
@@ -331,6 +381,10 @@ export function createLocalStore(scope: string | null, verifiedLegacyScope?: str
         if (!operation || operation.removedElsewhere) return;
         if (operation.kind === "request" && operation.data) {
           const propertyId = operation.data.property_id;
+          if (state.pending.some((item) => removesHomeAndRepairs(item, propertyId))) {
+            await flush(`property:${propertyId}`);
+            if (readState().pending.some((item) => removesHomeAndRepairs(item, propertyId))) return;
+          }
           const propertyWritePending = (item: PendingMutation) => item.kind === "property" && item.id === propertyId && item.data;
           if (state.pending.some(propertyWritePending)) await flush(`property:${propertyId}`);
           if (readState().pending.some(propertyWritePending)) {
@@ -362,6 +416,7 @@ export function createLocalStore(scope: string | null, verifiedLegacyScope?: str
     const seen = new Set(retained.map(({ id }) => id));
     const records = kind === "property" ? before.properties : before.requests;
     for (const { id, revision } of records) {
+      if (kind === "property" && state.pending.some((item) => removesHomeAndRepairs(item, id))) continue;
       if (revision > 0 && !seen.has(id)) keepRemovedRecord(state, { kind, id, revision });
     }
   }
@@ -391,6 +446,7 @@ export function createLocalStore(scope: string | null, verifiedLegacyScope?: str
         if (snapshot.mode === "local" && state.cloudBacked) throw new Error("Private cloud data is disabled. Pending changes were kept on this device.");
         mode = snapshot.mode;
         lastCloudCheck = Date.now();
+        let cleared: string[] = [];
         if (snapshot.mode === "cloud") {
           state.cloudBacked = true;
           const propertyList = parseList(VersionedPropertySchema, snapshot.properties);
@@ -414,10 +470,10 @@ export function createLocalStore(scope: string | null, verifiedLegacyScope?: str
             state.snapshotTag = result.tag;
           }
         } else {
-          settleLocally(state);
+          cleared = settleLocally(state);
           adoptLegacyDemo(state);
         }
-        persist(state);
+        if (persist(state)) for (const id of cleared) clearClarificationDraft(scope, id);
         if (mode === "cloud") void flushAll();
       })
       .catch((reason: unknown) => {
@@ -469,6 +525,10 @@ export function createLocalStore(scope: string | null, verifiedLegacyScope?: str
     return available.find(({ id }) => id === selected) ?? available[0];
   }
 
+  function hasPropertyRepairs(id: string) {
+    return homesWithUnlistedRepairs.has(id) || linkedRepairs(readState(), id).length > 0;
+  }
+
   function queue(kind: "property", id: string, baseRevision: number, data?: VersionedProperty): boolean;
   function queue(kind: "request", id: string, baseRevision: number, data?: RepairRequest): boolean;
   function queue(kind: RecordKind, id: string, baseRevision: number, data?: VersionedProperty | RepairRequest) {
@@ -479,6 +539,7 @@ export function createLocalStore(scope: string | null, verifiedLegacyScope?: str
   }
 
   function saveRequest(input: RepairRequestInput, expected?: RepairRequest) {
+    if (readState().pending.some((item) => removesHomeAndRepairs(item, input.property_id))) return false;
     const previous = request(input.id);
     if (expected && (!previous || !sameRecord(previous, expected))) return false;
     if ((!previous && input.revision) ||
@@ -491,17 +552,6 @@ export function createLocalStore(scope: string | null, verifiedLegacyScope?: str
       return false;
     }
     return queue("request", next.data.id, previous?.revision ?? 0, next.data);
-  }
-
-  function propertyDeleteReason(id: string) {
-    if (!property(id)) return "This home is unavailable.";
-    if (requests().some(({ property_id }) => property_id === id)) {
-      return "A saved repair still uses this home. Delete its repair records first.";
-    }
-    if (readState().requests.some(({ property_id }) => property_id === id)) {
-      return "Wait for this home's repair deletions to sync before deleting it.";
-    }
-    return null;
   }
 
   return {
@@ -528,12 +578,15 @@ export function createLocalStore(scope: string | null, verifiedLegacyScope?: str
     selectProperty(id: string) {
       if (property(id) && write(selectedPropertyKey, id)) notify();
     },
-    propertyDeleteReason,
-    deleteProperty(id: string) {
-      const reason = propertyDeleteReason(id);
-      if (reason) return reason;
+    hasPropertyRepairs,
+    deleteProperty(id: string, cascadeRepairs = false) {
       const current = property(id);
-      if (!current || !queue("property", id, current.revision)) return "The deletion could not be saved on this device.";
+      if (!current) return "This home is unavailable.";
+      if (!cascadeRepairs && hasPropertyRepairs(id)) return LINKED_REPAIRS_MESSAGE;
+      if (!enqueue({
+        kind: "property", id, baseRevision: current.revision, mutationId: crypto.randomUUID(),
+        attempted: false, cascadeRepairs: cascadeRepairs || undefined,
+      })) return "The deletion could not be saved on this device.";
       return null;
     },
     selectedProperty,

@@ -1,6 +1,15 @@
 import { expect } from "@playwright/test";
 import { encode } from "next-auth/jwt";
 
+export function captureBrowserDialogs(page) {
+  const messages = [];
+  page.on("dialog", async (dialog) => {
+    messages.push(dialog.message());
+    await dialog.dismiss();
+  });
+  return messages;
+}
+
 export async function signInLocally(context, baseURL, account, { legacy = false, maxAge } = {}) {
   const name = "authjs.session-token";
   const value = await encode({

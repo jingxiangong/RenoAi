@@ -15,7 +15,7 @@ const MutationFields = {
   newRecordRejected: z.boolean().optional(),
 };
 export const PendingMutationSchema = z.discriminatedUnion("kind", [
-  z.object({ ...MutationFields, kind: z.literal("property"), data: VersionedPropertySchema.optional() }),
+  z.object({ ...MutationFields, kind: z.literal("property"), data: VersionedPropertySchema.optional(), cascadeRepairs: z.literal(true).optional() }),
   z.object({ ...MutationFields, kind: z.literal("request"), data: RepairRequestSchema.optional() }),
 ]);
 export type PendingMutation = z.output<typeof PendingMutationSchema>;

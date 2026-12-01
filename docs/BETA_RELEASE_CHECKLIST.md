@@ -41,7 +41,7 @@ Build and run with Node.js 24, as specified in `.nvmrc` and `package.json`. Buil
 
 If the cutover fails, pause traffic and keep the new private grants in place. Restore a compatible release or fix the migration forward. Migration 009 replaces the previous claim and completion RPC signatures, so the immediately preceding app also requires a compatibility fix to resume live operations. Restore the database and Storage together only after validating a separate restore, and preserve the original account mappings, tombstones and cumulative quota ledger.
 
-For a cloud build, Vercel runs a read-only check against the configured Supabase project. The check requires migration `202611300005` and a working server key. A failed build leaves the previous production deployment serving. Apply the pending migrations to the intended project as part of the cutover, then retry the deployment. The text-only Demo with no cloud configuration can build without Supabase.
+For a cloud build, Vercel runs a read-only check against the configured Supabase project. The check requires migration `202612010001` and a working server key. A failed build leaves the previous production deployment serving. Apply the pending migrations to the intended project as part of the cutover, then retry the deployment. The text-only Demo with no cloud configuration can build without Supabase.
 
 | Order | Migration | Change |
 | --- | --- | --- |
@@ -62,6 +62,7 @@ For a cloud build, Vercel runs a read-only check against the configured Supabase
 | 15 | [202611300003_bound_evidence_work.sql](../supabase/migrations/202611300003_bound_evidence_work.sql) | Bound new upload authorizations, photo verification attempts and new read-link issuance |
 | 16 | [202611300004_bound_cloud_analysis_admission.sql](../supabase/migrations/202611300004_bound_cloud_analysis_admission.sql) | Bound cloud analysis admission before account resolution and protect the dispatch lease |
 | 17 | [202611300005_account_snapshot_versions.sql](../supabase/migrations/202611300005_account_snapshot_versions.sql) | Return a private account snapshot version for conditional sync, and report the schema version to the cloud build check |
+| 18 | [202612010001_delete_home_and_repairs.sql](../supabase/migrations/202612010001_delete_home_and_repairs.sql) | Delete a home and its linked repairs in one confirmed transaction and retain eligible photo cleanup |
 
 ```bash
 for test_file in supabase/tests/*.sql; do
@@ -159,6 +160,7 @@ Use two disposable Google accounts and synthetic records. Capture the commit, de
 | T28 | Reach the per-account or site photo issuance limit, then retry an outstanding verification | New issuances are throttled. Verification attempts are bounded, and already attached photos still follow the authorized read-link path. |
 | T29 | Burst cloud AI admission requests across accounts | Admission throttles before account resolution. No extra model reservation or provider dispatch occurs. |
 | T30 | Reopen account data, then edit or delete it on another device | Unchanged snapshots avoid transferring full records. The changed version is read and records are fetched in bounded pages. |
+| T31 | Confirm deletion of a home with linked repairs while another device has a saved draft open | The home and linked repairs disappear together. The stale device cannot restore them. Other homes and their repairs remain. Associated photos enter scheduled cleanup. |
 
 ## Verification results
 

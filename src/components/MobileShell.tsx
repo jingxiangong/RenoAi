@@ -8,12 +8,14 @@ import { useLocalStore } from "@/features/account-data/context";
 import { cn } from "@/lib/utils";
 import type { Property } from "@/schemas/property.schema";
 import { AccountAvatar, type AccountUser } from "./AccountAvatar";
+import { DeleteConfirmationDialog } from "./DeleteConfirmationDialog";
 
 export function MobileHeader({ user }: { user?: AccountUser }) {
   const localStore = useLocalStore();
   const [property, setProperty] = useState<Property>();
   const [properties, setProperties] = useState<Property[]>([]);
   const [open, setOpen] = useState(false);
+  const [deleteTarget, setDeleteTarget] = useState<{ item: Property; withRequests: boolean } | null>(null);
   const [deleteError, setDeleteError] = useState("");
   const controlRef = useRef<HTMLDivElement>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
@@ -28,7 +30,7 @@ export function MobileHeader({ user }: { user?: AccountUser }) {
   }, [localStore]);
 
   useEffect(() => {
-    if (!open) return;
+    if (!open || deleteTarget) return;
     const closeOutside = (event: PointerEvent) => {
       if (!controlRef.current?.contains(event.target as Node)) setOpen(false);
     };
@@ -45,7 +47,7 @@ export function MobileHeader({ user }: { user?: AccountUser }) {
       document.removeEventListener("pointerdown", closeOutside);
       document.removeEventListener("keydown", closeWithEscape);
     };
-  }, [open]);
+  }, [open, deleteTarget]);
 
   function chooseProperty(item: Property) {
     localStore.selectProperty(item.id);
@@ -53,14 +55,22 @@ export function MobileHeader({ user }: { user?: AccountUser }) {
     triggerRef.current?.focus();
   }
 
-  function deleteProperty(item: Property) {
-    const reason = localStore.propertyDeleteReason(item.id);
-    if (reason) {
-      setDeleteError(reason);
+  function confirmDelete() {
+    if (!deleteTarget) return;
+    const { item, withRequests } = deleteTarget;
+    if (!withRequests && localStore.hasPropertyRepairs(item.id)) {
+      setDeleteTarget({ item, withRequests: true });
+      setDeleteError("Repair requests were added to this home. Review what will be deleted.");
       return;
     }
-    if (!window.confirm(`Delete ${item.home_type} · ${item.name}? This cannot be undone.`)) return;
-    setDeleteError(localStore.deleteProperty(item.id) ?? "");
+    const error = localStore.deleteProperty(item.id, withRequests);
+    if (error) {
+      setDeleteError(error);
+      return;
+    }
+    setDeleteTarget(null);
+    setOpen(false);
+    requestAnimationFrame(() => triggerRef.current?.focus());
   }
 
   return (
@@ -72,7 +82,7 @@ export function MobileHeader({ user }: { user?: AccountUser }) {
           type="button"
           aria-expanded={open}
           aria-controls="property-menu"
-          onClick={() => { setDeleteError(""); setOpen((value) => !value); }}
+          onClick={() => setOpen((value) => !value)}
         >
           <Home aria-hidden size={16} strokeWidth={1.8} />
           <span>{property ? `${property.home_type} · ${property.name}` : "Choose a home"}</span>
@@ -100,7 +110,10 @@ export function MobileHeader({ user }: { user?: AccountUser }) {
                       type="button"
                       aria-label={`Delete ${item.home_type} · ${item.name}`}
                       title="Delete property"
-                      onClick={() => deleteProperty(item)}
+                      onClick={() => {
+                        setDeleteError("");
+                        setDeleteTarget({ item, withRequests: localStore.hasPropertyRepairs(item.id) });
+                      }}
                     >
                       <Trash2 aria-hidden size={15} strokeWidth={1.8} />
                     </button>
@@ -108,7 +121,6 @@ export function MobileHeader({ user }: { user?: AccountUser }) {
                 );
               })}
             </div>
-            {deleteError && <p className="brief-property-menu-label" role="alert">{deleteError}</p>}
             <Link className="brief-add-property" href="/onboarding?mode=new" prefetch={false} onClick={() => setOpen(false)}>
               <span><Plus aria-hidden size={17} strokeWidth={1.8} /></span>
               Add property
@@ -117,6 +129,18 @@ export function MobileHeader({ user }: { user?: AccountUser }) {
         )}
       </div>
       <AccountAvatar user={user} />
+      {deleteTarget && <DeleteConfirmationDialog
+        title="Delete home?"
+        description={<>
+          <strong>{deleteTarget.item.home_type} · {deleteTarget.item.name}</strong>{" "}
+          will be permanently deleted.
+          {deleteTarget.withRequests && <> Deleting this home will also remove all its repair requests, reports, and photos.</>}
+        </>}
+        confirmLabel="Delete home"
+        error={deleteError}
+        onCancel={() => setDeleteTarget(null)}
+        onConfirm={confirmDelete}
+      />}
     </header>
   );
 }

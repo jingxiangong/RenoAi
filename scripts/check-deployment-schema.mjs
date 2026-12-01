@@ -1,6 +1,6 @@
 import { storageProjectUrl } from "../src/server/storage/project-url.ts";
 
-const requiredVersion = "202611300005";
+const requiredVersion = "202612010001";
 const rawUrl = process.env.NEXT_PUBLIC_SUPABASE_URL?.trim();
 const publicKey = process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY?.trim();
 const serverKey = process.env.SUPABASE_SERVICE_ROLE_KEY?.trim();

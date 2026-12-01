@@ -1,7 +1,7 @@
 import { expect, test } from "@playwright/test";
 import { randomUUID } from "node:crypto";
 import sharp from "sharp";
-import { addHome, signInLocally, submitRepair } from "./session-fixtures.mjs";
+import { addHome, captureBrowserDialogs, signInLocally, submitRepair } from "./session-fixtures.mjs";
 
 test("signed upload and cloud deep links are available only to their account", async ({ browser, context, page, baseURL }) => {
   const firstAccount = `cloud-a-${randomUUID()}`;
@@ -131,6 +131,39 @@ test("signed upload and cloud deep links are available only to their account", a
 
     const finalSnapshot = await page.request.get(`${baseURL}/api/data`, { headers: { "x-reno-cache-scope": scopeA } });
     expect((await finalSnapshot.json()).requests.find(({ id }) => id === requestId)?.revision).toBe(record.revision);
+
+    await addHome(page, "Condo", "Unrelated cloud home", "/onboarding?mode=new");
+    const browserDialogs = captureBrowserDialogs(page);
+    await page.getByRole("button", { name: "Condo · My Home 2", exact: true }).click();
+    await page.getByRole("button", { name: `Delete ${home.home_type} · ${home.name}`, exact: true }).click();
+    const confirmation = page.getByRole("alertdialog", { name: "Delete home?" });
+    await expect(confirmation).toBeVisible();
+    await expect(confirmation).toContainText(/all its repair requests, reports, and photos/i);
+    const deletion = page.waitForResponse((response) => {
+      const request = response.request();
+      return request.method() === "DELETE" && new URL(response.url()).pathname === "/api/data"
+        && request.postDataJSON().id === home.id;
+    });
+    await confirmation.getByRole("button", { name: "Delete home", exact: true }).click();
+    expect((await deletion).ok()).toBe(true);
+    await expect(confirmation).toBeHidden();
+    expect(browserDialogs).toEqual([]);
+
+    const ownerHeaders = { "x-reno-cache-scope": scopeA };
+    const afterResponse = await page.request.get(`${baseURL}/api/data`, { headers: ownerHeaders });
+    expect(afterResponse.ok()).toBe(true);
+    const afterDeletion = await afterResponse.json();
+    expect(afterDeletion.properties.map(({ name }) => name)).toEqual(["My Home 2"]);
+    expect(afterDeletion.requests).toEqual([]);
+    const deletedPhoto = await page.request.patch(`${baseURL}/api/uploads`, {
+      headers: ownerHeaders,
+      data: { requestId, path: record.evidence.photos[0].storage_path },
+    });
+    expect(deletedPhoto.status()).toBe(404);
+    expect(await deletedPhoto.json()).not.toHaveProperty("url");
+    await review.evaluate(() => localStorage.clear());
+    await review.goto(contractorUrl);
+    await expect(review.getByText("Project not found.", { exact: true })).toBeVisible();
   } finally {
     await newDevice.close();
   }

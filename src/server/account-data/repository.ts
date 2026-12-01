@@ -117,7 +117,10 @@ export function getAccountProperty(ownerId: string, id: string) {
 }
 
 const MutationResponseSchema = z.discriminatedUnion("status", [
-  z.object({ status: z.literal("ok"), revision: RecordRevisionSchema, data: z.unknown().optional() }),
+  z.object({
+    status: z.literal("ok"), revision: RecordRevisionSchema, data: z.unknown().optional(),
+    deletedRepairs: z.array(z.object({ id: z.string(), revision: RecordRevisionSchema })).optional(),
+  }),
   z.object({ status: z.enum(["conflict", "deleted", "invalid", "evidence", "property", "property_in_use", "active_limit", "record_limit"]) }),
 ]);
 
@@ -127,17 +130,21 @@ export async function mutateAccountRecord(ownerId: string, input: {
   baseRevision: number;
   mutationId: string;
   data?: object;
+  cascadeRepairs?: boolean;
 }) {
-  const { kind, id, baseRevision, mutationId, data } = input;
-  const result = await createRenoPrivateSupabase().rpc("reno_mutate_record", {
+  const { kind, id, baseRevision, mutationId, data, cascadeRepairs } = input;
+  const client = createRenoPrivateSupabase();
+  const precondition = {
     p_owner_id: ownerId,
-    p_kind: kind,
     p_id: id,
     p_base_revision: baseRevision,
     p_mutation_id: mutationId,
-    p_delete: data === undefined,
-    p_data: data ?? null,
-  });
+  };
+  const result = await (kind === "property" && data === undefined && cascadeRepairs
+    ? client.rpc("reno_delete_home_and_repairs", precondition)
+    : client.rpc("reno_mutate_record", {
+      ...precondition, p_kind: kind, p_delete: data === undefined, p_data: data ?? null,
+    }));
   if (result.error?.code === "RA001") return { status: "record_limit" as const };
   if (result.error?.code === "RA002") return { status: "active_limit" as const };
   if (result.error) throw result.error;
