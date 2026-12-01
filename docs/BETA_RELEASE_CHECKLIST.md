@@ -43,6 +43,16 @@ If the cutover fails, pause traffic and keep the new private grants in place. Re
 
 For a cloud build, Vercel runs a read-only check against the configured Supabase project. The check requires migration `202612010001` and a working server key. A failed build leaves the previous production deployment serving. Apply the pending migrations to the intended project as part of the cutover, then retry the deployment. The text-only Demo with no cloud configuration can build without Supabase.
 
+If the cloud build cannot verify the schema, open the Supabase project named by the Vercel Production `NEXT_PUBLIC_SUPABASE_URL`. In that project's SQL Editor, check whether the release function and migration history are present.
+
+```sql
+select to_regprocedure('public.reno_release_schema_version()') as version_rpc,
+       to_regprocedure('public.reno_delete_home_and_repairs(text,text,integer,text)') as delete_rpc,
+       to_regclass('supabase_migrations.schema_migrations') as migration_history;
+```
+
+If the version function exists, run `select public.reno_release_schema_version();`. Compare the project's applied migrations with the table below before applying pending files. If migrations were applied manually, reconcile the ledger with the actual schema before using `supabase db push`. If SQL returns the expected version but the build reports HTTP 401 or 403, check that the Vercel server key belongs to this project and can execute the release function. A `PGRST202` response with the function present in SQL warrants checking the exposed schema and refreshing the PostgREST schema cache. [Supabase migrations](https://supabase.com/docs/guides/deployment/database-migrations) · [Refresh the PostgREST schema cache](https://supabase.com/kb/troubleshooting/refresh-postgrest-schema)
+
 | Order | Migration | Change |
 | --- | --- | --- |
 | 1 | [202608290001_renoai_storage.sql](../supabase/migrations/202608290001_renoai_storage.sql) | Historical property, repair and evidence schema |

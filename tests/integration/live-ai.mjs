@@ -515,7 +515,8 @@ test("Vercel Cron expires a repair and its stored photos while keeping the home"
   const owner = paths[0].split("/")[0];
   const storage = localDatabase.storage.from("repair-evidence");
   const homeRow = () => localDatabase.from("reno_properties").select("data,deleted_at").eq("owner_id", owner).eq("id", home).single();
-  const repairRow = () => localDatabase.from("reno_requests").select("data,deleted_at").eq("owner_id", owner).eq("id", draft.id).single();
+  const repairRow = () => localDatabase.from("reno_requests").select("data,deleted_at,revision").eq("owner_id", owner).eq("id", draft.id).single();
+  const operationRows = () => localDatabase.from("reno_repair_operations").select("state").eq("owner_id", owner).eq("request_id", draft.id);
 
   t.after(async () => {
     assert.ifError((await storage.remove(paths)).error);
@@ -524,7 +525,12 @@ test("Vercel Cron expires a repair and its stored photos while keeping the home"
     assert.ifError((await localDatabase.from("reno_properties").delete().eq("owner_id", owner).eq("id", home)).error);
   });
 
-  await save(app, user, "request", { ...draft, evidence: { photos, videos: [] } }, draft.revision);
+  const submitted = await save(app, user, "request", { ...draft, status: "analysing", evidence: { photos, videos: [] } }, draft.revision);
+  const extraction = await api(app, user, "problem-brief", { request_id: draft.id, revision: submitted.revision });
+  assert.equal(extraction.status, 200, JSON.stringify(extraction.body));
+  const beforeOperations = await operationRows();
+  assert.ifError(beforeOperations.error);
+  assert.deepEqual(beforeOperations.data, [{ state: "complete" }]);
   const expiredAt = new Date(Date.now() - 8 * 86_400_000).toISOString();
   assert.ifError((await localDatabase.from("reno_properties").update({ updated_at: expiredAt }).eq("owner_id", owner).eq("id", home)).error);
   assert.ifError((await localDatabase.from("reno_requests").update({ updated_at: expiredAt }).eq("owner_id", owner).eq("id", draft.id)).error);
@@ -540,7 +546,13 @@ test("Vercel Cron expires a repair and its stored photos while keeping the home"
   const cleared = await fetch(cleanupUrl, { headers });
   assert.equal(cleared.status, 200);
   assert.equal(cleared.headers.get("cache-control"), "no-store");
-  assert.deepEqual(await cleared.json(), { removed: photos.length, expiredRepairs: 1, removedOperations: 0, moreWork: false });
+  const { removedOperations, ...clearedCounts } = await cleared.json();
+  assert.deepEqual(clearedCounts, { removed: photos.length, expiredRepairs: 1, moreWork: false });
+  // Cron can also remove operations on tombstoned repairs from earlier browser tests.
+  assert.ok(Number.isSafeInteger(removedOperations) && removedOperations >= beforeOperations.data.length);
+  const afterOperations = await operationRows();
+  assert.ifError(afterOperations.error);
+  assert.deepEqual(afterOperations.data, []);
 
   const repaired = await repairRow();
   assert.ifError(repaired.error);
@@ -560,5 +572,10 @@ test("Vercel Cron expires a repair and its stored photos while keeping the home"
 
   const repeated = await fetch(cleanupUrl, { headers });
   assert.equal(repeated.status, 200);
-  assert.deepEqual(await repeated.json(), { removed: 0, expiredRepairs: 0, removedOperations: 0, moreWork: false });
+  const { removedOperations: furtherOperations, ...repeatedCounts } = await repeated.json();
+  assert.deepEqual(repeatedCounts, { removed: 0, expiredRepairs: 0, moreWork: false });
+  assert.ok(Number.isSafeInteger(furtherOperations) && furtherOperations >= 0);
+  const tombstone = await repairRow();
+  assert.ifError(tombstone.error);
+  assert.deepEqual(tombstone.data, repaired.data);
 });
