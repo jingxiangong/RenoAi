@@ -472,36 +472,6 @@ test("Next and Supabase enforce live operation reuse and fail closed before call
   });
 });
 
-test("cloud Demo analysis respects admission while saved status remains available", { timeout: 20_000 }, async (t) => {
-  const app = await startApp(t, "http://127.0.0.1:1/v1", { AI_DEMO_MODE: "true", RENO_AI_STATUS_PER_MINUTE: "120" });
-  const user = await account();
-  const home = await createHome(app, user);
-  const repair = await save(app, user, "request", newRepair(home));
-  const input = { request_id: repair.id, revision: repair.revision };
-  const { count: before, error } = await localDatabase.from("reno_qwen_calls").select("id", { count: "exact", head: true });
-  assert.ifError(error);
-
-  const first = await api(app, user, "problem-brief", input);
-  assert.equal(first.status, 200, JSON.stringify(first.body));
-  assert.equal(first.body.request.analysis_source, "demo");
-
-  // The loop also covers a fixture run spanning a UTC-minute boundary.
-  let limited;
-  for (let attempt = 0; attempt < 48; attempt++) {
-    limited = await api(app, user, "problem-brief", input);
-    if (limited.status !== 200) break;
-  }
-  assert.equal(limited?.status, 429, JSON.stringify(limited?.body));
-  assert.match(limited.body.error, /Too many cloud analysis requests/);
-
-  const saved = await api(app, user, "problem-brief", { ...input, status_only: true });
-  assert.equal(saved.status, 200, JSON.stringify(saved.body));
-  assert.equal(saved.body.request.revision, first.body.request.revision);
-  const { count: after, error: ledgerError } = await localDatabase.from("reno_qwen_calls").select("id", { count: "exact", head: true });
-  assert.ifError(ledgerError);
-  assert.equal(after, before);
-});
-
 test("Vercel Cron expires a repair and its stored photos while keeping the home", { timeout: 25_000 }, async (t) => {
   const cronSecret = randomBytes(32).toString("hex");
   const app = await startApp(t, "http://127.0.0.1:1/v1", {
@@ -578,4 +548,34 @@ test("Vercel Cron expires a repair and its stored photos while keeping the home"
   const tombstone = await repairRow();
   assert.ifError(tombstone.error);
   assert.deepEqual(tombstone.data, repaired.data);
+});
+
+test("cloud Demo analysis respects admission while saved status remains available", { timeout: 20_000 }, async (t) => {
+  const app = await startApp(t, "http://127.0.0.1:1/v1", { AI_DEMO_MODE: "true", RENO_AI_STATUS_PER_MINUTE: "120" });
+  const user = await account();
+  const home = await createHome(app, user);
+  const repair = await save(app, user, "request", newRepair(home));
+  const input = { request_id: repair.id, revision: repair.revision };
+  const { count: before, error } = await localDatabase.from("reno_qwen_calls").select("id", { count: "exact", head: true });
+  assert.ifError(error);
+
+  const first = await api(app, user, "problem-brief", input);
+  assert.equal(first.status, 200, JSON.stringify(first.body));
+  assert.equal(first.body.request.analysis_source, "demo");
+
+  // The loop also covers a fixture run spanning a UTC-minute boundary.
+  let limited;
+  for (let attempt = 0; attempt < 48; attempt++) {
+    limited = await api(app, user, "problem-brief", input);
+    if (limited.status !== 200) break;
+  }
+  assert.equal(limited?.status, 429, JSON.stringify(limited?.body));
+  assert.match(limited.body.error, /Too many cloud analysis requests/);
+
+  const saved = await api(app, user, "problem-brief", { ...input, status_only: true });
+  assert.equal(saved.status, 200, JSON.stringify(saved.body));
+  assert.equal(saved.body.request.revision, first.body.request.revision);
+  const { count: after, error: ledgerError } = await localDatabase.from("reno_qwen_calls").select("id", { count: "exact", head: true });
+  assert.ifError(ledgerError);
+  assert.equal(after, before);
 });
